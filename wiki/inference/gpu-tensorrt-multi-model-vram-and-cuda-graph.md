@@ -71,6 +71,6 @@ sources:
 
 ## 实证案例与关联条目
 - 关联硬件卡：[NVIDIA RTX 5090 硬件约束档案](../hardware/nvidia-5090.md)
-- 关联精度页：[Blackwell SM120 精度路径选择与无损优化](gpu-blackwell-precision-and-vlm-quant-tradeoffs.md)
+- 关联精度与图捕获页：[Blackwell SM120 精度路径选择与无损优化](gpu-blackwell-precision-and-vlm-quant-tradeoffs.md) · [异构多形状视觉 ViT 的多批次 CUDA Graph 与 SDPA JIT 治理](gpu-dynamic-shape-cuda-graph-and-sdpa-jit.md)（TensorRT 静态/分桶引擎 vs PyTorch 动态多分辨率 ViT 场景分界）
 - L0 排查树：[推理延迟与吞吐排查决策树](../../playbooks/inference-triage.md)
 - 正向与回滚实证：[8×RTX 5090 六模型纯 FP16/BF16 TensorRT 视频视觉质检管线三轮多步消融复盘](../../cases/2026-12-08-rtx5090-multi-model-video-qc-trt-pipeline.md)

@@ -65,4 +65,5 @@ sources:
 
 - [音视频消融和异常轮次](../../cases/2026-12-08-rtx5090-av-pipeline-ablation.md)
 - [CPU 平台与配额](../hardware/cpu-x86-intel-f6m173.md)
+- [ARM64 与多核容器 cgroup NUMA 绑核、跨算子 `/dev/shm` 像素缓存与 GPU 逐位 LUT 预处理](cpu-arm64-cgroup-numa-pinning-and-shm-cache.md)（x86 vs ARM64 容器 cgroup 配额与多算子预处理对照）
 - [数据管线排查](../../playbooks/data-pipeline-triage.md)

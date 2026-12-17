@@ -41,6 +41,8 @@ sources:
 | **视频管线增加 GPU 硬解并发后，单路解码/编码启动时长反暴涨 50%+** | 用进程级 `K=1..N` 探针测单卡 NVDEC 扩展曲线，对照 `nvidia-smi dmon` 的 `DEC/ENC` 与各阶段等待 | **突破单卡物理 NVDEC 引擎并发拐点**（如 RTX 5090 `K=8`）引发驱动/上下文争用 | **L3**：锁定 `nvdec_credits`、解码完提前归还槽位、对 `≤1080p` 溢出流走机会式 CPU 软解（详见 [混合视频解码与非参考帧跳过](../wiki/data-pipeline/video-decode-nvdec-hybrid-and-nonref-skip.md)） |
 | **混合分辨率视频管线 CPU 高、GPU 喂料空等，且日志频现解码器重建或子进程开销** | 统计 `ffprobe` 子进程 fork 次数、解码器 `reconfigure` 淘汰次数与 CUVID 每帧同步耗时 | **非标音轨反复 fork 外部探针**、**解码器软件上下文池过小颠簸**或**硬解逐帧 sync 拖垮 CPU** | **L3**：改纯 PyAV 进程内头探针（消 `ffprobe` fork）、扩容 `CUvideodecoder` LRU 池（如 `24→40`）、改同流异步多槽 unmap 环（详见 [混合视频解码与非参考帧跳过](../wiki/data-pipeline/video-decode-nvdec-hybrid-and-nonref-skip.md)） |
 | **CPU 视频作业占槽低，或批尾很长** | 对照实际 CPU 秒、已就绪数量、估算及实时内存、最后批次启动时间 | 无就绪可能卡在原生 PTS 或依赖。就绪多、实际内存有余且账面见底，查内存准入。最后一批已发出则查排空 | **L2**：先分类空槽，再做一阶段的同机对照。 [CPU 视频调度](../wiki/data-pipeline/cpu-video-qc-slot-scheduling.md) |
+| **切细工作分片以均衡负载后，首段爬坡慢且块间 GPU 周期掉坑** | 核对工作分片大小 `chunk_size` 与算子内 `batch_size` 及首 2 秒 GPU 利用率曲线 | **`batch_size >= chunk_size` 静默令 `prefetch>=2` 退化为单批串行（`cpu-bound` / `launch-bound`）** | **L2**：保持 `chunk_size >= 2 × batch_size` 恢复后台预取重叠；详见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) |
+| **多算子图像管线重复 JPEG 解码打满 CPU、串行发布尾延迟高，或字节降序后长尾严重** | 对比最晚算子完工至发布落盘时间、重复解码次数及尾部未完分片分辨率/文字密度 | **串行发布尾延迟 / 重复解码与拷贝 / 按字节降序引发“队列倒置”（`cpu-bound` / `io-bound`）** | **L2/L3**：算子级进程内异步早发布；跨 venv `libjpeg` 抽样 SHA-256 逐位自检后统一 `/dev/shm` RGB 缓存 + GPU 256-LUT 卸载；OCR 按 `(-rows, avg_bytes)`、异构 ViT 按 `+bytes` 优先派发。见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) |
 
 ## 2. 二分排查步骤
 
@@ -74,3 +76,4 @@ sources:
 - **上游解码喂料仍饥饿时盲目先优化下游 GPU 算子**：在 15,763 条 8×5090 实测中，先做 GPU 侧局部加速而未打通异步 CUVID 与 40 槽解码池时，端到端收益为 `0%`（甚至 SM 跌至 `80.5%`）；必须先看 `input_wait` 确认喂料不饿再压榨算子。
 - **异步多槽 Pinned DMA 环不配 `cudaEvent` 围栏或槽数小于并发子批数**：高并发下不会报错但会静默覆写前一批读出缓冲（实测 `0.6%` 样本分数串片），务必确保 `ring_slots >= max_inflight × sub_slots` 并加逐槽事件围栏。
 - **用固定 CRF 的慢 preset 推断压缩率，或忽略消费卡 NVENC 整机并发上限**：x264 固定 `CRF 18` 下 `fast`/`medium` 反慢 `1.9×–2.4×` 且体积增加 `+4.4%–5.0%`；8×RTX 5090 默认消费卡驱动整机仅限 8 路 NVENC（开满 24 路需特定解锁），切硬编或不同轮次软硬对照必须按同轮同负载与实际视频包码率复核（详见 [视频重编码与码控选型](../wiki/data-pipeline/video-encode-codec-and-x264-pareto.md)）。
+- **调小分片不改 `batch_size`、按文件字节降序排异构视觉任务，或不验 ABI 就合共享解码缓存**：当 `chunk_size <= batch_size` 时 `prefetch>=2` 会静默失效；对 OCR 与原生分辨率 ViT 按字节降序会把高字密小图和异构小分辨率排在队尾放大长尾；跨 venv 合并 `/dev/shm` RGB 缓存前必须做真实样本 SHA-256 逐位校验，避免色度/解码库差异静默引入像素偏移（详见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md)）。

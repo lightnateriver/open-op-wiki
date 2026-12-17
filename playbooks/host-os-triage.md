@@ -40,6 +40,8 @@ sources:
 | **高并发子进程解码/准备慢，但常驻 GPU 模型服务耗时正常、首末请求派发跨度暴涨** | 对比模型服务耗时与首末请求派发跨度；检查是否运行在 **PRoot / 兼容层** 下、是否由解析子进程反复 `import torch/transformers`、及 cgroup v1/v2 真实配额 | **兼容层系统调用跟踪放大（PRoot）** 或 **轻量解析进程误加载重型推理框架（`os-sched` / `cpu-bound`）** | 保留 GPU 模型不变、将高并发 CPU 准备切至原生进程（实测 `27.48 → 8.52 s`）；轻量文本解析延迟导入框架（`25.6 → 0.2 s`）；详见 [本地运行时与原生 CPU 准备](../wiki/system/os-local-runtime-and-native-preprocessing.md) 与 [Intel x86_64 平台档案](../wiki/hardware/cpu-x86-intel-f6m173.md) |
 | **昇腾 Atlas A3 容器通信初始化挂死（`RunAicpuKfcResInitV2` / `507018`），或升级驱动重启后 NFS 变空目录 / 容器被误删** | 核对宿主机 HDK 驱动版本（如老 `C19` vs `25.5.1/C23`）、用 `mountpoint -q`（严禁 `findmnt -T`）检验 NFS 挂载，停机前检查容器 `HostConfig.AutoRemove` | **宿主机驱动与容器内 CANN 9.3.0 不匹配 / 未写 `fstab` 重启掉挂载 / `AutoRemove=true` 容器 `docker stop` 自删** | 按 [Atlas A3 HDK 25.5.1 驱动固件升级 Runbook](ascend-a3-hdk-upgrade.md) 先 Firmware 后 Driver 覆盖升级并守住 `exit 2` 三条件门禁与 8m18s 重启窗口；迭代权重优先落本地盘（`~20×` 读速） |
 | **ARM64 宿主机在线生成视频尾段 MP4 封装卡顿，或高并发 Host 准备慢于设备计算** | 检查异步封装环形缓冲槽位数与 `slot_wait`（2 槽易反压阻塞 D2H/解码）、`libx264` 预设与纯 CPU 预处理是否串行执行 | **Pinned 环形缓冲槽位过少引发背压 / Host 串行读盘与噪声采样未与设备窗口重叠（`cpu-bound`）** | 扩至 4 槽 Pinned Ring（实测 `slot_wait 0.33 s → 78–89 µs`）配 `ultrafast/CRF 18`；将多图解码与严格顺序 RNG 预采样放到纯 CPU 线程重叠（零设备争抢）。见 [x264 档位选择](../wiki/data-pipeline/video-encode-codec-and-x264-pareto.md) 与 [NPU SP 重叠与显存治理](../wiki/inference/npu-ascend-sp-quanta2a-comm-overlap-and-memory.md) |
+| **容器按宿主机可见核数绑核后反而显著变慢，`cpu.stat` 飙升大量限流或 NUMA 查询失效** | 对比 `/sys/fs/cgroup/cpu.max`（或 `cpu.cfs_quota_us`）与 `os.sched_getaffinity(0)`、检查 `throttled_usec` 及 `nvidia-smi` 8 位 PCI 域前缀（`0000xxxx:`） | **`cpuset > cpu.max` CFS 配额冲撞 / 8 位 PCI 域解析失败致跨 NUMA（`os-sched` / `numa-remote`）** | 全容器唯一绑核并集严格封顶至 `<= N_quota` 并按本地 NUMA 切分；查 sysfs NUMA 时兼容截去 8 位 PCI 域前 4 位 `0000`。见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) |
+| **多机同配置同负载吞吐掉速明显，但 `nr_throttled=0` 且 `governor=performance`** | 对比各物理节点跑等量样本的总 CPU-s（`cpu.stat usage_usec`）及单阶段 CPU 耗时 | **集群个别物理节点单核/内存性能劣化木桶（`cpu-bound`）** | 先核对各机总 CPU-s 是否出现单机显著偏高的劣化节点，避免把单机物理硬件木桶误诊为多机通信/架构扩展墙；见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) |
 
 ## 2. 二分排查步骤
 
@@ -61,6 +63,7 @@ sources:
 - **把 x86 的进程/线程数经验照搬到 ARM64（如鲲鹏）**：ARM64 常具有更多物理核与更多 NUMA 节点，但单核频率与页大小（如 64KB）特征不同，需重新标定每 NUMA 节点的 worker 配比。
 - **忽略多卡之间的 Host 资源共享**：即使 GPU/NPU 算力完全独立，8 个推理/训练进程仍共享同一套宿主机内存带宽、Page Cache 与 PCIe Root。
 - **混淆任务账面内存预留与容器真实 cgroup 工作集，或忽略 `tmpfs` 扣减容器内存**：实测曾出现 184 个任务就绪、容器实际工作集仅 `31 GiB`（预算 `88 GiB`），却因共享阶段重复估算导致账面仅余 `0.46 GiB` 阻塞 `97%` 空槽；同时 `tmpfs` 暂存实占会直接计入容器 cgroup 内存限额（详见 [CPU 槽位调度与准入诊断](../wiki/data-pipeline/cpu-video-qc-slot-scheduling.md) 与 [Xeon 8378C 档案](../wiki/hardware/cpu-x86-xeon-8378c.md)）。
+- **直接拿 `os.sched_getaffinity(0)` 绑核而不读 `cpu.max`，或在排查多机掉速前不比对各机总 CPU-s**：在 `cpuset` 暴露核数大于 `cpu.max` 的容器里按可见核绑核会触发严重 CFS 限流；而多机同负载掉速时若未先比对单机总 CPU-s，极易把单台物理劣化慢节点误诊为分布式扩展墙（详见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md)）。
 
 ## 4. 常驻多模态模型：Host 与设备内存的二分
 
