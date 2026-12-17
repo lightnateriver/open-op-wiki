@@ -1,0 +1,55 @@
+---
+title: "Intel x86_64 Family 6 Model 173（264 vCPU Host）平台约束档案"
+domain: hardware
+granularity: hardware
+accelerator: cpu
+chip: [x86, intel-f6m173]
+interconnect: [single-card, pcie, numa]
+hardware: "Linux 来宾可见 Intel x86_64 CPUID Family 6 Model 173（06_AD），252–264 逻辑 CPU / 6 NUMA 域，配套单机 1x/8x RTX 5090"
+stack: "Linux / cgroup v1 / lscpu / FFmpeg 7.0.2 (libx264/libx265) / Ray Data / PyTorch / vLLM"
+os_env: "Linux x86_64，受测托管 worker 根 cgroup v1 配额 240 CPU、1 TiB；裸机根控制器对应硬上限未读到；具体物理 SKU 与内核页参数需按机核对"
+status: seed
+updated: 2026-12-08
+tags: [hardware-profile, cpu, x86, intel-f6m173, cpu-quota, numa, video-encode]
+sources:
+  - cases/2026-12-08-rtx5090-av-pipeline-ablation.md
+  - cases/2026-12-08-rtx5090-video-codec-h264-h265-soft-vs-nvenc-ablation.md
+  - cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md
+  - cases/2026-12-08-rtx5090-multi-model-video-qc-trt-pipeline.md
+---
+
+# Intel x86_64 Family 6 Model 173（264 vCPU Host）平台约束档案
+
+## 1. 识别范围与计算约束
+- 实测归档的 CPUID 为 GenuineIntel、family 6、model 173（十六进制 `06_AD`）、stepping 1（系统显示通用处理器名称）。物理 SKU、实际睿频、ISA 快路径吞吐待现场核实。
+- 软件视频编码已实测单线程 `libx264`（`veryfast`/`superfast`）与 4 线程 `libx265` 8-bit 4:2:0 路径，具体 CPU ISA 派发效率待单独采样。
+
+## 2. CPU、内存容量与容器配额
+
+| 观测项 | 裸机 | 托管 worker |
+| :--- | ---: | ---: |
+| 可见逻辑 CPU / 进程 affinity | `264 / 264` | `264 / 264` |
+| 来宾拓扑 | `2 socket × 66 core × 2 线程，6 NUMA 域` | `2 socket × 66 core × 2 线程，6 NUMA 域` |
+| 内核报告内存总量 | 约 `1.44 TiB` | 约 `1.44 TiB` |
+| 根 cgroup v1 CPU 配额 | 记录为无限制的控制器值 | **`240 CPU` 等额** |
+| 根 cgroup v1 内存上限 | 记录为无限制的控制器值 | **`1 TiB`** |
+
+- 上述上限来自测试进程可见控制器；实测必须同时检查进程祖先 cgroup、CPU 限流增量（`nr_throttled`）、NUMA 分配与同节点读写争用。
+- 离线编码/解码时，冻结参考 YUV 读盘与 MP4 写出占显著墙钟时间；内存带宽、跨 NUMA 代价与本地盘 IOPS 待单独标定。
+
+## 3. 互联拓扑与 GPU 扩展
+- 单机八卡实验采用 PCIe 数据并行（DP）。GPU 到 6 个 NUMA 域的精确映射、PCIe 代际/宽度及跨机链路性能需现场用 `nvidia-smi topo -m` + `numactl --hardware` 确认；可见逻辑 CPU 数相同不代表运行配额和实际喂料吞吐相同。
+
+## 4. 执行模型与 Host 耦合
+- **解码线程乘数控制**：FFmpeg / OpenCV 解码器在每条轨迹内部可能默认启多线程，高并发短轨迹场景必须把单路解码线程锁至 `1`（实测 `16→1` 提速 `~4×`），同时监控进程并发 × 线程数。
+- **执行路径开销隔离**：PRoot 系统调用跟踪、模型权重跨 CPU/GPU 搬运、cgroup 配额是三类独立开销；高并发子进程解码下 PRoot 可将墙钟放大 `3.2×`，须单独对照原生 CPU 路径。
+- **同机软硬编计时纪律**：对比 CPU 软编与 GPU 硬编时应冻结输入、平衡运行顺序并把评分负载移出计时窗口。
+
+## 5. Profiling 与核心指标
+- 取 CPUID、`lscpu`、affinity、进程 cgroup CPU/内存配额与限流计数；用 `nvidia-smi topo -m` 与 NUMA 统计核对亲和性。
+- 拆分实际 CPU 秒数（GNU `time` 用户态+内核态）、最长分区墙钟、对象存储暂存、模型服务耗时与重试等待。
+
+## 6. 关联实证案例与技术页
+- 实证案例：[八卡音视频后处理消融](../../cases/2026-12-08-rtx5090-av-pipeline-ablation.md) · [视频编解码与 x264 消融](../../cases/2026-12-08-rtx5090-video-codec-h264-h265-soft-vs-nvenc-ablation.md) · [视频转码与 2B VLM 消融](../../cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md) · [六模型 TRT 质检消融](../../cases/2026-12-08-rtx5090-multi-model-video-qc-trt-pipeline.md)
+- 关联技术页：[Linux 本地运行时与原生 CPU 准备](../system/os-local-runtime-and-native-preprocessing.md) · [视频重编码与码控选型](../data-pipeline/video-encode-codec-and-x264-pareto.md) · [Host CPU/内存/NUMA/OS 排查树](../../playbooks/host-os-triage.md)
+- 检索命令：`python scripts/query_kb.py --chip x86` / `python scripts/query_kb.py --chip intel-f6m173`

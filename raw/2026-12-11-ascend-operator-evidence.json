@@ -1,0 +1,707 @@
+{
+  "date": "2026-12-11",
+  "scope": "Sanitized contributor summaries; no new device runs, no independent upstream reproduction",
+  "records": [
+    {
+      "id": "A-009",
+      "source_sha256": "a62cbec0a1ac4821c7df7893e3030ea4d78bf294648540f4dadb9291e922a6ba",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "A-048",
+      "source_sha256": "1372cc2b552e546f9d73ef22f7bd4bec84e1635384c6ab75546f7edd1d50a7f7",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "A-054",
+      "source_sha256": "bb628ec105fc459088959938b17dfb912a978c77e6ace6606e3e428cd50eca3b",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "A-070",
+      "source_sha256": "0e9d40ce826c242984b0b1c32916bd908a04c37330a64350c163ae23cc8cee17",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "B-014",
+      "source_sha256": "2acb530c8cd143a9f150fee6161a9b12c81cf849694b41fd3c56bece24fa5498",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-012",
+      "source_sha256": "73464af46b41184c8244b9a2227ac03a57955656a381d9ed9d64ff71f5b0453b",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-013",
+      "source_sha256": "d448588ac630613ab61d261507252372ec4a48884808e3799ed41795a05e0ddc",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-025",
+      "source_sha256": "a3d9363b03532981cf5a32a4a1e6896d6a2c10d88bcd94b7e738ea6b27b72acc",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-026",
+      "source_sha256": "d5230a07e57fd0c103920ed8e55e677831fa526efcfaaf7fee74249a0fc42dc8",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-035",
+      "source_sha256": "c3882ca6d8578675da57a3bf9483cccc788c7b6738f04e23bead1fd2fab02ada",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-043",
+      "source_sha256": "0b040d97a386ecc9507a853c3abeb5ee17bef580eb08c0c43c16a02ec0909f52",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-045",
+      "source_sha256": "be19ee587a63a1d11c76113b6e212e9cb9ef225edf3715242fa7a42f4a7da287",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-049",
+      "source_sha256": "a39d7b682ed8b0ebb0e6a571756c2f6d0178b2acffd47f452092c3deb7fbd82e",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-050",
+      "source_sha256": "c4036b5d6436d006fc9aa5dc39d559f7cf6dfe8db244e6c028b4cf153d76893b",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-052",
+      "source_sha256": "60c1e6b3e7e8e51e2df999f5258577ae1ee9df4f06b79b94b26a309b205c0dda",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-055",
+      "source_sha256": "36fa7304cce4ee477ad1784551debe40506ddad45ea7077a64f33fe6ea5abe9e",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-060",
+      "source_sha256": "31add252b9c58378033ea1e7dfc93131ea0088f6f8bf928517acb7e336cd33b8",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-126",
+      "source_sha256": "a655ee6de29311132f05eecb3e6f8ec74d47363e3f60f2ac6a68df857d613168",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-127",
+      "source_sha256": "1c24f499ff3d1760320c01f14ec60634e0153468d36f3b132c12c4758a5d1eba",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-140",
+      "source_sha256": "83e31195bf84ef9459a9bf5ca8b0672037ef82a1a1bd87802a48c68d529cde50",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-142",
+      "source_sha256": "6a5aee3474113658cb5cb3e58204a025383340b65a02ef03b2bb649bedce1e8c",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-144",
+      "source_sha256": "bc25382174b852b24672700492bf7591202d1b79bb6ca2059e095ec84f23e95e",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-145",
+      "source_sha256": "7c406782e6ce61d8c927409ca3b5f25819db1b6de2a42cab1c9acb88261d8282",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-146",
+      "source_sha256": "02f37213a432a9bdfbde38dce1221dda5244273af0863e139c007f5130042766",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-147",
+      "source_sha256": "dd924546d7ae909c00ba3f543abe6c9b768e4b6e8bb67ea9b950e768faab7ecd",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-149",
+      "source_sha256": "1a934d6dfaf3bd6c8e4272d397c96a1ee1d36b13da15a428d3ab35bece04317a",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-152",
+      "source_sha256": "c74f3d2ca86fa5a7bbc79325551e09bc5d1c6aa2e41c1d07fe0e742a4994b441",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-154",
+      "source_sha256": "41c4d71c48081c69f55481607a3986e10d53e6ea4e56edf2cf3d439b21685bfb",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-155",
+      "source_sha256": "0605faf2fc08b383fe78e3fd899c69df0516a9f69d8e1e0b24a545e0fb62e5d6",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-157",
+      "source_sha256": "9cb0861d33d8265414b7eecf43ddd312846430037ed9304f2e7f3a8d129fb1ae",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-158",
+      "source_sha256": "6e245d8c5ca2908a8172b4123b3b77a9c9d339cb905e04b861e8c0bfabacdcc3",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-173",
+      "source_sha256": "870d8263f8f2c3dbef972e11e17663e8a35ec18309567cb8d557b42739f1bc8f",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-174",
+      "source_sha256": "85a8687f7583fbca2602db7aa26a53c21d72590b767ff1e0e1df17d338136f50",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-175",
+      "source_sha256": "0ec57dfa924afb676f21bb01c587f0b1c4131e0a5e5b4e4a0b6b9a21db8b50bd",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-176",
+      "source_sha256": "bc2e508133b2cfabc8c715ec83dd4dff26b8343a939fbe8cac71fbd11b848f54",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-181",
+      "source_sha256": "e36c3dd7dbaea5ccbdfca6ad77d8f71535caf61a79b5ec645f074d5636e216e0",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-184",
+      "source_sha256": "fad2bd073ee581281b96792f82f8587b642159a8f224fd52016f39ca050135b0",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-188",
+      "source_sha256": "226c108aeb9aa29eeaa5975a3e6c8594e7ef5ea52263f8b9bc8b94d8a9b5fb9a",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-189",
+      "source_sha256": "809f74ff07b2d4f0be092de6606e44b3f4a84dc741f64687c7e85ca69bbbac21",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-195",
+      "source_sha256": "3c3df11fb6676a8e50f580827fe44e7b2356612515beaf3b39100a53a7dfbfe1",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-227",
+      "source_sha256": "35fe47b9063275030984ce2580745ae99082aa357ece6e20bf0ff396dd8c7970",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-238",
+      "source_sha256": "f34f909f6a894552cb45005470ed861a51395fda473b5241ca5b39295b0c3289",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-244",
+      "source_sha256": "47ac41f7e7dedeb33687ebae07d09ba4d7c74e45f2cd8531cfd662e67a8f92d4",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-249",
+      "source_sha256": "b8e225cd7d13182244eb3319920b59cb16adfbd4ac33b4ef59a3d2dbd44921c0",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-255",
+      "source_sha256": "409fc122340507125483360c2588ea3a3b2a7cdb20048ae15acf852737e99b5f",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-257",
+      "source_sha256": "ad6af74285bf43c3dd5df5180e7c223b93d2d11e19d39163c908589863cca98b",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-258",
+      "source_sha256": "f6c73927797b4c5423858623fa5d6f63cc4ee8b753c46ab46dde913892b5344e",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-259",
+      "source_sha256": "a26fd64b53805d75fd441f320b5fb7655fce1a9a01ca686e8741c5f0ce207b4a",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-272",
+      "source_sha256": "c1532d86354e38314e3dd37ad014dc7c10cb09af8eba6adadad750e5b273f8ab",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-277",
+      "source_sha256": "91d84d2c3339142d328365736d8e425bb8960ace79e9014662607702c3a431de",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-278",
+      "source_sha256": "6973963932d0d1285896cc000023cd3ac3c34c97acccb909337895f6388e56b5",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-282",
+      "source_sha256": "463c42203ce614cfef349bf728bb7fe5e4d2ae6b19a193b99d97c8ae2ccb4148",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-283",
+      "source_sha256": "ecfacc7050c332ad0f8596d171fc3c8438d1dc4aaa79f66d55a50a188fb409f3",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-293",
+      "source_sha256": "9d8af01d4c62462e58bddd10ad2740b4f36de0bcf9cd160055bfe6693e88cc3f",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-294",
+      "source_sha256": "366ff8ee0d584629000ace56ac6c7855c87385f66dbb7a77e37d353f1094fbd5",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-296",
+      "source_sha256": "4e6b45f80f69b30f19f90b1c0b9642fce831aa303134f6208f528587317bfaa6",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-297",
+      "source_sha256": "6f5d0510b1472ee72a065d7b0ca1aaeb3f82cfae407a38a9920e31a980e78c9b",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-299",
+      "source_sha256": "cf4c6b2299cb5799eb58b5318ebbea3036cef64e8098695c47871993db8863c5",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-300",
+      "source_sha256": "2d093afa34c4dc63924bc3ee26ba261c7218f200a9d1770746a7d85d012bfb6c",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-302",
+      "source_sha256": "c5ee7860dfaba3b960498f35899377a7eeb98d55d83a659a3991dcc9d7186bba",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-305",
+      "source_sha256": "9826d3f5d6c9a22a85cc41c0cb446e14c546a2c09800a7a3cf8f6194e566b74c",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-306",
+      "source_sha256": "8e56729ee9c8f16d414e5d25852e7149ad822f156ab5b6d482950c67f38a451f",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-307",
+      "source_sha256": "3a93b88e7a6abb48530f64d158123f3155e9a7820d2181addffa13458d237600",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-308",
+      "source_sha256": "6fbb0d8a77fee72ca6a295e7817678d03ee7350a21954073799c14de0baa4efd",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-310",
+      "source_sha256": "b1ccb04ae86a8fa6adc047e81b164e2be01c29dace91b51641d4c38a5530d6bd",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-311",
+      "source_sha256": "caf5e2a49fa9eec470f125cc86151da2e63e3675efda7dcddc62b0dc7f90830a",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-313",
+      "source_sha256": "e43ea8db643313c1eeb41c8f434378726771d4bea0d472db2183f51d687d495c",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-314",
+      "source_sha256": "e63395b72822181fb3228a07ab9c9ef366bbdb07be3db51a78c4c0f5c079aa83",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-315",
+      "source_sha256": "6ef74292c6d3fa87e4ec198d27e0389afb537a0a7c8600d56fabd2532bf8cddc",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-317",
+      "source_sha256": "8c37a8dd8784ab567c020564dc9809ee80d491554b3c8461edb04ab252575610",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-318",
+      "source_sha256": "3552b34e3f7426a6f0a6859fad813c7d2c2dfb239edecc16f1c0ec4864351261",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-326",
+      "source_sha256": "8f61276a6446f7b8a44b6651f3824a9712a65aeaa75e48bbee27d1355c267092",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-327",
+      "source_sha256": "dbed62f87d361f9e18a2b545a69633a1a16ddf0bd550974d4d2e702677b9e32f",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "EXP-328",
+      "source_sha256": "1b10796d988afede51aa7d0b1265c49541d3e09a7fbe0e926fba97b3666b6259",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "LOCAL-LESSONS",
+      "source_sha256": "e8308058a509eda641fdd496b5ff31e28d7bcdd39c66c2e2d706b42fa8321eb8",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    },
+    {
+      "id": "GEMM-SUMMARY",
+      "source_sha256": "676b6e7aa88fe009dde7db98a885df1f5cd354da6c8925fdb2e82c6af01c831d",
+      "source_kind": "historical_contributor_record",
+      "original_artifact_availability": "Held by contributor; not included in this reference"
+    }
+  ],
+  "capsules": [
+    {
+      "path": "raw/2026-12-11-ascend-fusion-evidence.md",
+      "sha256": "59d416b8f7b0a8470ba17b0733ea3a6462c9490feaa5fb2b4b571d767fba1366"
+    },
+    {
+      "path": "raw/2026-12-11-ascend-gemm-evidence.md",
+      "sha256": "04c5d3a8d888b5b22894a3ee0c7bd0eda8dcd84cbc0b8e5f9360572b0261ef6e"
+    },
+    {
+      "path": "raw/2026-12-11-ascend-graph-evidence.md",
+      "sha256": "a33d731a5799bfae527e8d1f2ac0be8bb0ef4a114f36f34b79004d0ac0b6d6c8"
+    },
+    {
+      "path": "raw/2026-12-11-ascend-measurement-evidence.md",
+      "sha256": "410f398af27f7c08baef7cc4f9eee80a2da8d9025b4ca78dac7510f09cc81afc"
+    }
+  ],
+  "lessons": [
+    {
+      "id": "LK-001",
+      "records": [
+        "EXP-012",
+        "EXP-013",
+        "EXP-050"
+      ],
+      "capsule": "raw/2026-12-11-ascend-fusion-evidence.md"
+    },
+    {
+      "id": "LK-002",
+      "records": [
+        "EXP-025",
+        "EXP-043",
+        "EXP-060"
+      ],
+      "capsule": "raw/2026-12-11-ascend-fusion-evidence.md"
+    },
+    {
+      "id": "LK-003",
+      "records": [
+        "EXP-026"
+      ],
+      "capsule": "raw/2026-12-11-ascend-fusion-evidence.md"
+    },
+    {
+      "id": "LK-004",
+      "records": [
+        "EXP-049",
+        "EXP-052"
+      ],
+      "capsule": "raw/2026-12-11-ascend-fusion-evidence.md"
+    },
+    {
+      "id": "LK-005",
+      "records": [
+        "A-054",
+        "EXP-173",
+        "EXP-174",
+        "EXP-175"
+      ],
+      "capsule": "raw/2026-12-11-ascend-graph-evidence.md"
+    },
+    {
+      "id": "LK-006",
+      "records": [
+        "EXP-055",
+        "EXP-060"
+      ],
+      "capsule": "raw/2026-12-11-ascend-fusion-evidence.md"
+    },
+    {
+      "id": "LK-007",
+      "records": [
+        "EXP-045",
+        "EXP-306",
+        "EXP-307"
+      ],
+      "capsule": "raw/2026-12-11-ascend-measurement-evidence.md"
+    },
+    {
+      "id": "LK-008",
+      "records": [
+        "A-009"
+      ],
+      "capsule": "raw/2026-12-11-ascend-measurement-evidence.md"
+    },
+    {
+      "id": "LK-009",
+      "records": [
+        "EXP-013",
+        "EXP-060",
+        "EXP-175"
+      ],
+      "capsule": "raw/2026-12-11-ascend-graph-evidence.md"
+    },
+    {
+      "id": "LK-010",
+      "records": [
+        "EXP-035",
+        "EXP-055",
+        "B-014"
+      ],
+      "capsule": "raw/2026-12-11-ascend-measurement-evidence.md"
+    },
+    {
+      "id": "LK-011",
+      "records": [
+        "EXP-176"
+      ],
+      "capsule": "raw/2026-12-11-ascend-graph-evidence.md"
+    },
+    {
+      "id": "LK-012",
+      "records": [
+        "EXP-257"
+      ],
+      "capsule": "raw/2026-12-11-ascend-gemm-evidence.md"
+    },
+    {
+      "id": "LK-013",
+      "records": [
+        "A-070",
+        "EXP-296"
+      ],
+      "capsule": "raw/2026-12-11-ascend-measurement-evidence.md"
+    },
+    {
+      "id": "LK-014",
+      "records": [
+        "EXP-140",
+        "A-048",
+        "EXP-142"
+      ],
+      "capsule": "raw/2026-12-11-ascend-graph-evidence.md"
+    },
+    {
+      "id": "LK-015",
+      "records": [
+        "EXP-144",
+        "EXP-145",
+        "EXP-146",
+        "EXP-147"
+      ],
+      "capsule": "raw/2026-12-11-ascend-graph-evidence.md"
+    },
+    {
+      "id": "LK-016",
+      "records": [
+        "EXP-126",
+        "EXP-127",
+        "EXP-149",
+        "EXP-152",
+        "EXP-154",
+        "EXP-155",
+        "EXP-157",
+        "EXP-158"
+      ],
+      "capsule": "raw/2026-12-11-ascend-graph-evidence.md"
+    },
+    {
+      "id": "LK-017",
+      "records": [
+        "EXP-195",
+        "EXP-244",
+        "EXP-249",
+        "EXP-255"
+      ],
+      "capsule": "raw/2026-12-11-ascend-measurement-evidence.md"
+    },
+    {
+      "id": "LK-018",
+      "records": [
+        "EXP-181",
+        "EXP-184",
+        "EXP-188",
+        "EXP-189",
+        "EXP-227",
+        "EXP-238"
+      ],
+      "capsule": "raw/2026-12-11-ascend-gemm-evidence.md"
+    },
+    {
+      "id": "LK-019",
+      "records": [
+        "EXP-258",
+        "EXP-259",
+        "EXP-293",
+        "EXP-294",
+        "EXP-315"
+      ],
+      "capsule": "raw/2026-12-11-ascend-gemm-evidence.md"
+    },
+    {
+      "id": "LK-020",
+      "records": [
+        "EXP-277"
+      ],
+      "capsule": "raw/2026-12-11-ascend-measurement-evidence.md"
+    },
+    {
+      "id": "LK-021",
+      "records": [
+        "EXP-277"
+      ],
+      "capsule": "raw/2026-12-11-ascend-measurement-evidence.md"
+    },
+    {
+      "id": "LK-022",
+      "records": [
+        "EXP-277"
+      ],
+      "capsule": "raw/2026-12-11-ascend-measurement-evidence.md"
+    },
+    {
+      "id": "LK-023",
+      "records": [
+        "EXP-294",
+        "EXP-296",
+        "EXP-299"
+      ],
+      "capsule": "raw/2026-12-11-ascend-measurement-evidence.md"
+    },
+    {
+      "id": "LK-024",
+      "records": [
+        "EXP-297",
+        "EXP-300",
+        "EXP-302",
+        "EXP-305",
+        "EXP-308",
+        "EXP-310",
+        "EXP-311",
+        "EXP-326",
+        "EXP-328"
+      ],
+      "capsule": "raw/2026-12-11-ascend-measurement-evidence.md"
+    }
+  ],
+  "omitted": [
+    "connection/account information",
+    "private paths",
+    "unpublished samples",
+    "private business source",
+    "full raw traces"
+  ]
+}

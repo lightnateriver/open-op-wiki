@@ -1,0 +1,74 @@
+---
+title: "Host CPU、内存、NUMA 与操作系统瓶颈排查决策树"
+domain: system
+granularity: L0
+accelerator: cpu
+chip: [x86, arm64, kunpeng, any]
+interconnect: [numa, pcie, any]
+bottleneck: [cpu-bound, numa-remote, os-sched, memory-cap, io-bound]
+status: seed
+updated: 2026-12-17
+tags: [playbook, triage, cpu, memory, numa, linux, os]
+sources:
+  - cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md
+  - cases/2026-12-08-cpu-video-qc-pipeline-ablation.md
+  - cases/2026-12-08-rtx5090-av-pipeline-ablation.md
+  - cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md
+  - cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md
+  - cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-hybrid-opt.md
+  - cases/2026-12-16-35b-a3b-moe-gdn-three-track-production-serving.md
+---
+
+# Host CPU、内存、NUMA 与操作系统瓶颈排查决策树
+
+> **状态说明**：本文件为初始 `seed` 排查骨架，面向 **x86_64（Xeon/EPYC）与 ARM64（鲲鹏 + 昇腾 NPU 等）** 宿主机与容器环境。
+> **适用时机**：当出现「单卡正常、多卡骤降」「相同代码换机器慢 30%」「P99 莫名周期性尖刺」「H2D 带宽远低于理论值」「宿主机神秘 OOM」时，优先走本排查树。
+
+## 0. 开查前必收全栈环境指纹
+> 直接在目标机器运行 [`probes/env-topology.sh`](../probes/env-topology.sh)，5 秒采齐 CPU 架构、NUMA 拓扑、调频策略、Page Size、THP、`/dev/shm`、cgroup 配额与加速器拓扑。
+
+## 1. 症状分流表（Symptom → 第一检查项 → 瓶颈定性）
+
+| 观测症状 | 第一检查命令 / 指标 | 若成立，瓶颈大概率是 | 排查方向 |
+| :--- | :--- | :--- | :--- |
+| **多卡并行或高并发时 CPU 打满、单步变慢（单卡正常）** | `mpstat -P ALL 1`、检查 `cpu.stat` `nr_throttled` 及 `OMP_NUM_THREADS` / `OPENBLAS_NUM_THREADS` / `MKL_NUM_THREADS` | **线程过订阅 / 核争抢（`os-sched` / `cpu-bound`）** | 即使 `nr_throttled=0` 也须限制每进程底层线程数（通常 1~4）并按卡绑核：2×Ascend 910C 实测 `OMP_NUM_THREADS=4` 较 `8` 长文本吞吐 `+3.88%`、短文本 ITL P99 降 `-25.3%`（见 [Ascend 910C 档案](../wiki/hardware/ascend-910c.md) 与 [910C 混合推理消融](../cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-hybrid-opt.md)） |
+| **H2D 拷贝慢、Tokenizer/数据预处理抖动、多 Socket 机器掉速** | `numactl --hardware` + `nvidia-smi topo -m`（或 `npu-smi info -t topo`）查卡所属 NUMA 节点 | **跨 NUMA 访存 / 跨 PCIe Root（`numa-remote`）** | 用 `numactl --cpunodebind=<n> --membind=<n>` 将进程绑到目标 GPU/NPU 所在的本地 NUMA 节点 |
+| **P99 延迟周期性出现几十到数百 ms 尖刺** | 检查 CPU `scaling_governor`、C-state、THP（`/sys/kernel/mm/transparent_hugepage/enabled`）、容器 `cpu.stat` 的 `nr_throttled` | **节能降频 / THP 内存整理停顿 / 容器 cgroup CPU 限流（`os-sched`）** | 切 `performance` 调频、检查 THP 改 `madvise`、取消或放宽 cgroup CPU quota |
+| **进程内存持续上涨、多线程分配慢、fork 后内存暴涨或 `Bus error`** | `free -h`、`df -h /dev/shm`、查看是否用默认 `glibc malloc` 或在 Python Dataset 里存大 dict/list | **内存分配器锁争抢 / CoW 膨胀 / `/dev/shm` 不足（`memory-cap`）** | 对比 `LD_PRELOAD` 切换 `jemalloc`/`tcmalloc`、扩容 `--shm-size`、大索引改 `mmap`/`Arrow` 只读共享 |
+| **从 x86 迁到 ARM64（如鲲鹏）后内存占用异常高或性能不达预期** | `getconf PAGESIZE`（64KB vs 4KB）、`lscpu` 查 NUMA 数与单核频率 | **ARM64 64KB 页大小放大碎片 / 更多 NUMA 节点跨访** | 核查内存分配器对 64KB 页的适配、细化 NUMA 绑核、注意单线程 Python 逻辑对低单核频的敏感度 |
+| **纯 PCIe 多卡（如多卡 5090）或跨机通信带宽远低于理论值** | `lspci -vvv \| grep -i ACSCtl`、网卡中断亲和、IB/RoCE 与 `sysctl` 缓冲配置 | **PCIe ACS 绕行 CPU / 网卡与内核参数未调优（`comm`）** | 核查 BIOS/内核 PCIe ACS 设置、NIC 与加速卡同 NUMA 亲和、检查 NCCL/HCCL 日志是否 fallback |
+| **高并发子进程解码/准备慢，但常驻 GPU 模型服务耗时正常、首末请求派发跨度暴涨** | 对比模型服务耗时与首末请求派发跨度；检查是否运行在 **PRoot / 兼容层** 下、是否由解析子进程反复 `import torch/transformers`、及 cgroup v1/v2 真实配额 | **兼容层系统调用跟踪放大（PRoot）** 或 **轻量解析进程误加载重型推理框架（`os-sched` / `cpu-bound`）** | 保留 GPU 模型不变、将高并发 CPU 准备切至原生进程（实测 `27.48 → 8.52 s`）；轻量文本解析延迟导入框架（`25.6 → 0.2 s`）；详见 [本地运行时与原生 CPU 准备](../wiki/system/os-local-runtime-and-native-preprocessing.md) 与 [Intel x86_64 平台档案](../wiki/hardware/cpu-x86-intel-f6m173.md) |
+| **昇腾 Atlas A3 容器通信初始化挂死（`RunAicpuKfcResInitV2` / `507018`），或升级驱动重启后 NFS 变空目录 / 容器被误删** | 核对宿主机 HDK 驱动版本（如老 `C19` vs `25.5.1/C23`）、用 `mountpoint -q`（严禁 `findmnt -T`）检验 NFS 挂载，停机前检查容器 `HostConfig.AutoRemove` | **宿主机驱动与容器内 CANN 9.3.0 不匹配 / 未写 `fstab` 重启掉挂载 / `AutoRemove=true` 容器 `docker stop` 自删** | 按 [Atlas A3 HDK 25.5.1 驱动固件升级 Runbook](ascend-a3-hdk-upgrade.md) 先 Firmware 后 Driver 覆盖升级并守住 `exit 2` 三条件门禁与 8m18s 重启窗口；迭代权重优先落本地盘（`~20×` 读速） |
+| **ARM64 宿主机在线生成视频尾段 MP4 封装卡顿，或高并发 Host 准备慢于设备计算** | 检查异步封装环形缓冲槽位数与 `slot_wait`（2 槽易反压阻塞 D2H/解码）、`libx264` 预设与纯 CPU 预处理是否串行执行 | **Pinned 环形缓冲槽位过少引发背压 / Host 串行读盘与噪声采样未与设备窗口重叠（`cpu-bound`）** | 扩至 4 槽 Pinned Ring（实测 `slot_wait 0.33 s → 78–89 µs`）配 `ultrafast/CRF 18`；将多图解码与严格顺序 RNG 预采样放到纯 CPU 线程重叠（零设备争抢）。见 [x264 档位选择](../wiki/data-pipeline/video-encode-codec-and-x264-pareto.md) 与 [NPU SP 重叠与显存治理](../wiki/inference/npu-ascend-sp-quanta2a-comm-overlap-and-memory.md) |
+
+## 2. 二分排查步骤
+
+### Step 1：先排容器与 OS 隐性限流（1 分钟）
+1. 查 cgroup 限流（容器内极高频隐蔽坑）：`cat /sys/fs/cgroup/cpu.stat`（cgroup v2 看 `nr_throttled` 和 `throttled_usec`）；
+2. 查 CPU 是否锁在省电模式：`cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor`；
+3. 查 `/dev/shm` 与内存余量：`df -h /dev/shm && free -h`。
+
+### Step 2：再做 NUMA 亲和对照实验
+选 1 张卡，对比「不绑核直接跑」vs「用 `numactl` 精确绑到该卡所属 NUMA 节点 + 设 `OMP_NUM_THREADS=1`」：
+- 吞吐或 H2D 带宽立刻提升 → 确认存在 NUMA 跨访或线程争抢，立即把绑核策略固化到启动脚本。
+
+### Step 3：热点采样定位用户态 vs 内核态
+- 用户态 Python/C++ 热点：`py-spy top` / `perf top`（重点看是否卡在 `malloc`/`free`、JSON/图像解码、锁竞争 `futex`）；
+- 内核态高 `sys%`：看是否卡在缺页中断（`page_fault` / THP compaction）、频繁小文件 `stat`/`open` 系统调用或网络中断争抢。
+
+## 3. 常见误判清单
+- **在容器里只看 `lscpu` 和 `free -h`**：很多容器显示的是宿主机总核数和总内存，但实际被 cgroup 配额静默限流，必须读 `/sys/fs/cgroup/` 下的真实上限与 `nr_throttled`。
+- **把 x86 的进程/线程数经验照搬到 ARM64（如鲲鹏）**：ARM64 常具有更多物理核与更多 NUMA 节点，但单核频率与页大小（如 64KB）特征不同，需重新标定每 NUMA 节点的 worker 配比。
+- **忽略多卡之间的 Host 资源共享**：即使 GPU/NPU 算力完全独立，8 个推理/训练进程仍共享同一套宿主机内存带宽、Page Cache 与 PCIe Root。
+- **混淆任务账面内存预留与容器真实 cgroup 工作集，或忽略 `tmpfs` 扣减容器内存**：实测曾出现 184 个任务就绪、容器实际工作集仅 `31 GiB`（预算 `88 GiB`），却因共享阶段重复估算导致账面仅余 `0.46 GiB` 阻塞 `97%` 空槽；同时 `tmpfs` 暂存实占会直接计入容器 cgroup 内存限额（详见 [CPU 槽位调度与准入诊断](../wiki/data-pipeline/cpu-video-qc-slot-scheduling.md) 与 [Xeon 8378C 档案](../wiki/hardware/cpu-x86-xeon-8378c.md)）。
+
+## 4. 常驻多模态模型：Host 与设备内存的二分
+
+1. **驱动显存高** → 并列读取PyTorch allocated、reserved−allocated和驱动额外开销；先确定是不是活跃张量/通信/模型，不能把`empty_cache()`当释放活跃权重的方法。
+2. **请求后内存升高** → 等编码/封装/哈希排空，对同shape、同表和同阶段比较；切换表/首次形状触达单列，检查model/master身份与load次数，避免把合法常驻缓冲认作泄露。
+3. **RSS/PSS变化与allocated不一致** → 区分page cache、CPU master、锁页副本、fork共享页比例；单rank PSS上升不必然是私有物理内存增长。记录整组PSS和采样非原子性，短矩阵不下长期无泄露结论。
+4. **多stream后高水位升高** → 即使一支稍后offload，先前两个模型/工作区重叠仍构成峰值；为并发预留Host/显存，先比较串行同shape再决定启用，未测NUMA/cgroup原因不得臆测。
+5. **parent或wrapper退出但卡未释放** → 核对完整子进程树、八rank、编码器子进程及CPU master/PSS；无RSS zombie与真正持有内存的活进程分开。外部任务占用时不强求全机归零，更不清他人进程；共享宿主机若遇外部容器发送 `SIGTERM` 中断长时压测，须如实标明中断点与步级数据，严禁拼凑或混入稳态端到端中位数。
+6. **采样无异常但仍OOM** → 10秒HBM/RSS或30秒PSS可能遗漏瞬时申请；以allocator高水位和首异常rank/阶段/申请量补证。使用已有单实例采样，不为每case另起监控或反复重载同模型。
+
+上述条目为内存与生命周期观测方法，不替代 Host NUMA、cgroup、PRoot 或 OS 调参消融；原有相关规则保持。证据与例外见 [扩散容量与测量](../wiki/inference/diffusion-capacity-and-measurement.md)、[Ascend 性能测量与工具边界](../wiki/system/npu-performance-measurement-and-evidence.md) 及 [总案例](../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)。

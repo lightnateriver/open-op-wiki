@@ -1,0 +1,347 @@
+{
+  "title": "多模态扩散优化脱敏证据登记",
+  "harvest_date": "2026-12-08",
+  "scope": "本聊天截至v0.6整理的既有实测；无新推理",
+  "policy": "仅保存原报告字节SHA256和安全语义标签；原文件/路径/媒体/源码不入库。摘要哈希证明版本身份，不独立证明内容真实性。",
+  "case": "cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md",
+  "artifacts": [
+    {
+      "id": "S01",
+      "artifact": "h3-cuda-phaa-align16.md",
+      "sha256": "1ee8a903a88dbeb4e612f1a9290587da17600da2a5cd268d72a6a1c9c41e18cf",
+      "scope": "公开版本化报告；本收割只摘录统计量，不复制素材",
+      "public_source": "https://github.com/lightnateriver/xGen/blob/6822583e0021e3ca64701d7c8aa49789a0d55f1c/docs/performance/h3-cuda-phaa-align16.md"
+    },
+    {
+      "id": "S02",
+      "artifact": "h3-cuda5090-full-parallel.md",
+      "sha256": "25f51dfde8dfd335c95d339950af6c1e2bee1b0a0dc58de3b045af624ac83097",
+      "scope": "公开版本化报告；本收割只摘录统计量，不复制素材",
+      "public_source": "https://github.com/lightnateriver/xGen/blob/6822583e0021e3ca64701d7c8aa49789a0d55f1c/docs/performance/h3-cuda5090-full-parallel.md"
+    },
+    {
+      "id": "S03",
+      "artifact": "h3-cuda-tp-cp-latency.md",
+      "sha256": "30dbbef77428588dbee61919f88c3eac222251b85e6fc96c361a02034d951765",
+      "scope": "公开版本化报告；本收割只摘录统计量，不复制素材",
+      "public_source": "https://github.com/lightnateriver/xGen/blob/6822583e0021e3ca64701d7c8aa49789a0d55f1c/docs/performance/h3-cuda-tp-cp-latency.md"
+    },
+    {
+      "id": "S04",
+      "artifact": "h3-omni-vae.md",
+      "sha256": "fc8349b6a4a922528cab2100ea8be0ecbbac333b5a8359743e63d6aa24c812dc",
+      "scope": "公开版本化报告；本收割只摘录统计量，不复制素材",
+      "public_source": "https://github.com/lightnateriver/xGen/blob/6822583e0021e3ca64701d7c8aa49789a0d55f1c/docs/performance/h3-omni-vae.md"
+    },
+    {
+      "id": "S05",
+      "artifact": "h3-vae-npu.md",
+      "sha256": "e1597c6be862e5294d32dd414495b0e90a794ed9c7868621690e75122fcc0606",
+      "scope": "公开版本化报告；本收割只摘录统计量，不复制素材",
+      "public_source": "https://github.com/lightnateriver/xGen/blob/6822583e0021e3ca64701d7c8aa49789a0d55f1c/docs/performance/h3-vae-npu.md"
+    },
+    {
+      "id": "S06",
+      "artifact": "h3-native-shared-fp16.md",
+      "sha256": "5247560ceaa0b5cefe636b2f92fd306dc172b76ecc01ce929e01ba67f27dfdca",
+      "scope": "公开版本化报告；本收割只摘录统计量，不复制素材",
+      "public_source": "https://github.com/lightnateriver/xGen/blob/6822583e0021e3ca64701d7c8aa49789a0d55f1c/docs/performance/h3-native-shared-fp16.md"
+    },
+    {
+      "id": "S07",
+      "artifact": "h3-v06-npu-vc-fusions.md",
+      "sha256": "b5a1f91f14af097da450d5c4b398f9b1de0a9c4363e5207a393ef2eda21df53c",
+      "scope": "公开版本化报告；本收割只摘录统计量，不复制素材",
+      "public_source": "https://github.com/lightnateriver/xGen/blob/6822583e0021e3ca64701d7c8aa49789a0d55f1c/docs/performance/h3-v06-npu-vc-fusions.md"
+    },
+    {
+      "id": "S08",
+      "artifact": "h3-condition-overlap.md",
+      "sha256": "d1d21f8a0dd30e4f2dc8380c68c8bc27638be6e45a68e9e6acddb9d94b821cf6",
+      "scope": "公开版本化报告；本收割只摘录统计量，不复制素材",
+      "public_source": "https://github.com/lightnateriver/xGen/blob/6822583e0021e3ca64701d7c8aa49789a0d55f1c/docs/performance/h3-condition-overlap.md"
+    },
+    {
+      "id": "S09",
+      "artifact": "h3-cuda-streaming-matrix.md",
+      "sha256": "c947fd579678b1ca5f83a80db03a9094d7f05acd9680049af8227acc9f666ee8",
+      "scope": "公开版本化报告；本收割只摘录统计量，不复制素材",
+      "public_source": "https://github.com/lightnateriver/xGen/blob/6822583e0021e3ca64701d7c8aa49789a0d55f1c/docs/performance/h3-cuda-streaming-matrix.md"
+    },
+    {
+      "id": "S10",
+      "artifact": "h3-historical-overview.md",
+      "sha256": "35fdf5cb23737108fb7b85097f5d3f999cae725d91d88f41a35b7bf1da417a40",
+      "scope": "公开版本化报告；本收割只摘录统计量，不复制素材",
+      "public_source": "https://github.com/lightnateriver/xGen/blob/6822583e0021e3ca64701d7c8aa49789a0d55f1c/docs/performance/h3-historical-overview.md"
+    },
+    {
+      "id": "S11",
+      "artifact": "benchmark-data.json",
+      "sha256": "66d2ffd79ffcc651b2f25767dc68c4f4083bdf80bb0645d637480ce75eae4fe5",
+      "scope": "六档合成张量输出头微基准；3预热、12正式，无完整模型"
+    },
+    {
+      "id": "S12",
+      "artifact": "combined-report-20261107.md",
+      "sha256": "ca294ad5c27b701de6074e13796c30bc1fbd00840734eebceec375846a743e2e",
+      "scope": "真实组件权重；同数值设置；1预热、3正式；不含主DiT"
+    },
+    {
+      "id": "S13",
+      "artifact": "report-20261107.md",
+      "sha256": "fb8397c5924aa6e8f0a31f54e03bbdd07d40ab2fec8801014a0fbecf8e9f804d",
+      "scope": "单图5秒；20步预热及正式各一次；两组"
+    },
+    {
+      "id": "S14",
+      "artifact": "report.md",
+      "sha256": "c936b343e5908166ac3e8afdee5dbfdf9361420ed8d3f980c7f849deed2e9894",
+      "scope": "仅加载时间调制权重的独立制表与加载容量测量"
+    },
+    {
+      "id": "S15",
+      "artifact": "report-20261108.md",
+      "sha256": "fff203f3c796dcd0685e761d8cc9cf2af99b84dbdae820a8be926290403b00ea",
+      "scope": "同机单图10秒20步；BF16桥接TP2与SP8对照"
+    },
+    {
+      "id": "S16",
+      "artifact": "report.md",
+      "sha256": "ab0c91a3ffe9b4adfd797f7bd3c0f7ca0b4340315350142f8dc3de551c2102ff",
+      "scope": "四卡文本单层，真实权重、随机激活；边界输出汇总另计"
+    },
+    {
+      "id": "S17",
+      "artifact": "report.md",
+      "sha256": "2a84d96f7bbc9a517ae5cc11a48946f7b0dc2d9defc79194a8a375c447461c47",
+      "scope": "四卡文本单层；BF16与FP8 KV传输；8K/37K/100K"
+    },
+    {
+      "id": "S18",
+      "artifact": "report.md",
+      "sha256": "d9d7fee09964f7606464e1f665f55760abf1b284e708f1bcd7bee4fe141f818e",
+      "scope": "四卡文本单层；同FP8 wire，BF16与cuDNN OSS FP8计算"
+    },
+    {
+      "id": "R20",
+      "artifact": "report-20261112.md",
+      "sha256": "6128474a9fb2507ba1de13dca440a79f04dbb66d1b160f617327b55b5f2048aa",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R21",
+      "artifact": "gemm-clean-report.md",
+      "sha256": "621f7b40fd3ff28e29769ba262b6827100fa8eac220fa5e55da4c059f61fd181",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R22",
+      "artifact": "gemm-step-report.md",
+      "sha256": "2c4d235844ad06323cf9ceefb9d7c49be9b7161ab7793b099253451617a87480",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R23",
+      "artifact": "swiglu-generation-report.md",
+      "sha256": "b63516620286f12d2e396d509d87063c3f09918e2558808a73b5eb979a953746",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R24",
+      "artifact": "padding-profile-report.md",
+      "sha256": "31bd82cae133c7920a4478d44e91e3ce63037f3f5fde33ee89c433887fff5283",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R25",
+      "artifact": "nonattention-report-20261112.md",
+      "sha256": "53bc50fd2fdb208af5dbf4840fb277ef47a9723235a5b9676110fdd5fc62c33b",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R26",
+      "artifact": "communication-report.md",
+      "sha256": "9a4c52262ae0aca65e55fae5995259620bd0172b4401613aec1053fb6758d4d4",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R27",
+      "artifact": "nccl-priority-report.md",
+      "sha256": "6e43ee6a9862f08ec023cb30e501de9de1ed2b33910b22d0e2ec7e23803e4127",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R28",
+      "artifact": "attention-rounds-report.md",
+      "sha256": "969acca3e5532f083d8ded2b7495cca9a8fd4e7995d3d510ff30174ecb42d902",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R29",
+      "artifact": "micro-rounds-report.md",
+      "sha256": "a67434361dd567dc7f4fc2b8a173db49e537d5a03f8fcb51da0c100858ef9b98",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R30",
+      "artifact": "storage-rounds-report.md",
+      "sha256": "6514cb4624e34af7ae94a4cd71f24a6ca61622e0cfae1c5d433586f8b7ce0992",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R31",
+      "artifact": "recent-kernels-report.md",
+      "sha256": "3197f63ba781441f6abfd695fef01b9fe92f86bc620ddfd4f13d9c913ca38298",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R32",
+      "artifact": "lowrange-report.md",
+      "sha256": "70fe6df7731fe326d2a4dcde2e639d20b9432b2c9f13f7d86b76efe7aea1f815",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R33",
+      "artifact": "shared-spill-report.md",
+      "sha256": "a0ae3af03b5e77041a5367e25c080989dbbd5c7228e705af7d15d39b8af3a890",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R34",
+      "artifact": "smem-no-bounds-report.md",
+      "sha256": "e0fda1b8d225f803143fe02a526fc8bfcdf3602272c9e336370ab1ec07ba636a",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R35",
+      "artifact": "cta-qk-report.md",
+      "sha256": "097963695c1c9b5a8164b78dd58768623eed996aceca925b6f427a1e6caea4e3",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R36",
+      "artifact": "warp-pipeline-report.md",
+      "sha256": "f1d67f806889ed8938332025765c3ee095145f7676ecd3a1dee9360fa9d09584",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R37",
+      "artifact": "ptx-search-report.md",
+      "sha256": "9917fa27887e1a1c336259db2003085be8d95b092bdfb51d67fdc3aac5bb1283",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R38",
+      "artifact": "compiler-round-report.md",
+      "sha256": "d9831dd0ce40b9939bcb189619f5a1212e58d0bff5dd613a66a89cb111c90335",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R39",
+      "artifact": "value-split-report.md",
+      "sha256": "eadd7f5147615ab7bcd0534e9d2d65aac67af726bb82217859336400cec6ebab",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R40",
+      "artifact": "query-stagger-report.md",
+      "sha256": "103de849142a98c04baac8bde8fe7e0ced898452846b5996753c7f316b6a4006",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R41",
+      "artifact": "phaa-sweep-report.md",
+      "sha256": "6268154230618d6ab65f377b69b3cfebcb1a303cab3680a0137cb54658b0b167",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R42",
+      "artifact": "l2-pv-report.md",
+      "sha256": "95774d0485a8890df0fafc1053bdbad3d1b7fb76f7f8f8e4611810e4a34b4c3f",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R43",
+      "artifact": "tma-report.md",
+      "sha256": "5a82b0885d79fd41f8019e86444cb02521dfa2373190898e110ec3f22a892c9d",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R44",
+      "artifact": "pv-zero-report.md",
+      "sha256": "726bbba619cf7a3d18388d8339f8043669749eb08b51edd52c535b2608757f9a",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R45",
+      "artifact": "sage3-operator-report.md",
+      "sha256": "5ff841f79ac5c3aa4cf24044cc6391276a0b3568c53abd65aed1865349ff8296",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R46",
+      "artifact": "max-overlap-capacity-report-20261112.md",
+      "sha256": "4d0443ade84f842d428df9a57eec8248e0c08cc773e7df3662b10d307c0f282d",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "R47",
+      "artifact": "five-image-overlap-report-20261112.md",
+      "sha256": "70b54cc6c67caad147138941fd4cde062c97e0640ab11b47a85e7b1db50ae8fe",
+      "scope": "历史局部试验；计时/门槛/未执行范围以案例摘录为准；原件不入库"
+    },
+    {
+      "id": "B01",
+      "artifact": "workbook-extracted.json",
+      "sha256": "8293d01a1c80b618677bdd27b31d6723369252d5764f54a75884d2f985750390",
+      "scope": "用户提供表格的抽取摘要；仅作标签明确的参考，无完整运行指纹"
+    },
+    {
+      "id": "B02",
+      "artifact": "workbook-extracted.json",
+      "sha256": "caa749df5e48ca28c95adbdafcf506f5d4665ad0dae451c48f52dfae2e678f95",
+      "scope": "40项图像表抽取摘要；工作簿含配置/验收备注，公开仅安全统计量"
+    },
+    {
+      "id": "S19",
+      "artifact": "h3-attention-validation.md",
+      "sha256": "c3a736ea081810c83b8381e8cffe0a4d928f4a2c82ebc55c3528a8fbb3c52262",
+      "scope": "50步、20步I2VA与8步LoRA必须分组，不继承稀疏精度认可",
+      "public_source": "https://github.com/lightnateriver/xGen/blob/6822583e0021e3ca64701d7c8aa49789a0d55f1c/docs/H3-ATTENTION-VALIDATION.md"
+    },
+    {
+      "id": "S20",
+      "artifact": "report.md",
+      "sha256": "32c43a8908e43351106d7b27cb03b2255063b140a3be0be7d62547ce4052fd22",
+      "scope": "短边768＋表＋Streaming联合SP8；历史基线复用、不作单变量"
+    },
+    {
+      "id": "S21",
+      "artifact": "report.md",
+      "sha256": "a57c85d30e868a5dd028f63a0a62c56f0c0d24c81816289294db466396b9bce3",
+      "scope": "四卡1step容量与20step成片；不与SP8计算单变量倍率"
+    },
+    {
+      "id": "S22",
+      "artifact": "h3-image-npu-40cases.md",
+      "sha256": "86fce1526e65c1dc1f01f9c24e0e1a237a55da7f52e47269c367ad74d7b75013",
+      "scope": "四卡910B1六步图像联合优化；40项含拒绝/部分符合",
+      "public_source": "https://github.com/lightnateriver/xGen/blob/6822583e0021e3ca64701d7c8aa49789a0d55f1c/docs/performance/h3-image-npu-40cases.md"
+    },
+    {
+      "id": "S23",
+      "artifact": "h3-image-text-w8a8-default-validation.json",
+      "sha256": "0ace7d0daad22a25376dbf31e2082011ce47f03e0efc351bfe35961dc42b0580",
+      "scope": "NPU图像文本INT8默认发布契约；非重跑40项",
+      "public_source": "https://github.com/lightnateriver/xGen/blob/6822583e0021e3ca64701d7c8aa49789a0d55f1c/docs/performance/h3-image-text-w8a8-default-validation.json"
+    },
+    {
+      "id": "S24",
+      "artifact": "h3-cuda-adaln.md",
+      "sha256": "478a745439ac48481b7a6b6f00cfcb0ca721ea7cf83509485dd33424f053b38c",
+      "scope": "FL2VA与Ref2VA表条件/物理剥离/精度与回退边界",
+      "public_source": "https://github.com/lightnateriver/xGen/blob/6822583e0021e3ca64701d7c8aa49789a0d55f1c/docs/H3-CUDA-ADALN.md"
+    }
+  ]
+}

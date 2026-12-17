@@ -1,0 +1,98 @@
+# open-op-wiki 总路由索引
+
+> **Agent 检索协议**：先按目标硬件读取对应 `wiki/hardware/` 档案卡，并用本页或 `python scripts/query_kb.py --chip ... --arch ... --outcome ...` 定位 **1–3 篇**最相关文档再读取；跨硬件/跨 OS 迁移未验证结论必须降级为 `hypothesis`。
+
+---
+
+## L0 诊断入口（Symptom → Bottleneck，先定性再优化）
+
+| 文档 | 适用症状 | 状态 |
+| :--- | :--- | :--- |
+| [推理延迟与吞吐排查决策树](playbooks/inference-triage.md) | GPU/NPU 推理 TTFT 高、TPOT 慢、吞吐低、多卡通信差或 OOM | `seed` |
+| [数据管线饥饿排查决策树](playbooks/data-pipeline-triage.md) | 训练/推理卡等数据、DataLoader 慢、CPU 满或磁盘/网络 IO 高 | `seed` |
+| [Host CPU、内存、NUMA 与 OS 排查决策树](playbooks/host-os-triage.md) | 跨 NUMA 掉速、ARM64 64KB 页/内存碎片、PRoot 跟踪放大、THP/C-state 尾抖、cgroup 限流 | `seed` |
+| [Atlas A3 (910C) HDK 25.5.1 驱动固件升级与 CANN 9.3.0 对齐 Runbook](playbooks/ascend-a3-hdk-upgrade.md) | 老驱动 `C19` 触发 `RunAicpuKfcResInitV2` 挂死、覆盖升级顺序、`exit 2` 三条件门禁、8m18s 重启波形、NFS 掉挂载 | `verified` |
+
+---
+
+## 硬件约束档案（`wiki/hardware/` · 调优与跨卡迁移必读）
+
+> 遇到不在下表中的新硬件（加速卡或 CPU 平台），按 `.agents/rules/placement-and-taxonomy.md` 第 3 节与 `templates/hardware.md` 新建档案卡并登记到本表。
+
+| 硬件档案卡 | 类别 | `chip` 标签 | 互联重点 | 状态 |
+| :--- | :--- | :--- | :--- | :--- |
+| [Ascend 910B 硬件约束档案](wiki/hardware/ascend-910b.md) | NPU | `910b` | HCCS / RoCE（910B3 实测 128 KB L0C 墙、UB 错位/`PIPE_V`、双池 OOM 与 `262K` 上限；910B1 1P1D HCCS 与 `TASK_QUEUE_ENABLE=2` 图捕获冲突） | `verified` |
+| [Ascend 910C 硬件约束档案](wiki/hardware/ascend-910c.md) | NPU | `910c` | `single-card` / HCCS / RoCE（Atlas A3 实测 `HCCL_OP_EXPANSION_MODE` 分界、`MC2=3+MB=4096` `early_eos` 根因与 `MB=2048`/`DECODE_ONLY_MC2=1` 修复、Hybrid `ITL P99` 物理硬底、SuperKernel 桶裁剪、GDN 16-slot 环、`W8A8_NZ` 分界、`WAIT% 3.35%`、`1P+1D` PD 与 CANN 9.2.1 局部 W8A8/频率观测） | `verified` |
+| [Ascend 950 硬件约束档案](wiki/hardware/ascend-950.md) | NPU | `950` | HCCS / RoCE | `seed` |
+| [NVIDIA RTX 5090 硬件约束档案](wiki/hardware/nvidia-5090.md) | GPU | `5090` | 单卡 / PCIe（无 NVLink，32GB，实测 `sm_120` 精度/NVDEC 拐点） | `verified` |
+| [Intel x86_64 Family 6 Model 173（264 vCPU Host）](wiki/hardware/cpu-x86-intel-f6m173.md) | CPU | `x86`, `intel-f6m173` | 单卡 / PCIe / 6 NUMA，区分可见 CPU 与 cgroup 配额 | `seed` |
+| [Intel Xeon Platinum 8378C 容器 Worker 约束档案](wiki/hardware/cpu-x86-xeon-8378c.md) | CPU | `x86`, `xeon-8378c` | 单 Worker 60 vCPU / 110 GiB 容器实测，物理 NUMA 待测 | `seed` |
+| [Intel Iris Xe QSV 媒体路径](wiki/hardware/intel-iris-xe.md) | GPU | `iris-xe` | 核显单设备，Windows | `seed` |
+| [NVIDIA H100 硬件约束档案](wiki/hardware/nvidia-h100.md) | GPU | `h100` | NVLink 4.0 / PCIe / IB | `seed` |
+
+---
+
+## L1 系统与架构级（粗粒度：链路拆分、并行拓扑、数据布局）
+
+### 推理优化（Inference · L1）
+- _（待沉淀：PD 分离、TP/PP/EP 并行策略与多硬件通信墙、前缀缓存架构等）_
+
+### 数据管线优化（Data Pipeline · L1）
+- _（待沉淀：WebDataset/Parquet 分片布局、离线预处理 vs 在线增强边界、流式加载架构等）_
+
+---
+
+## L2 框架与执行调度级（中粒度：批处理、图捕获、并发预取）
+
+### 推理优化（Inference · L2）
+- [Ascend 910B vLLM-Ascend 1P1D 解码全图捕获、MTP 档位与 HCCS 调优](wiki/inference/npu-ascend-vllm-pd-decode-graph-and-hccs.md) — `verified`（单变量与联合组合分列） · `chip: 910b, 910c, arm64` · MTP `B×(1+k)` 捕获档位消 Eager 悬崖、`PIECEWISE → FULL_DECODE_ONLY` 单变量降 TPOT `-82.1%`（`105.5→18.84 ms`）、1P1D D 端关 APC 0% 复用验真、910C 双机 `1P1D/3P1D`（`ITL P99` 降 6×）与 `AIV`/`AI_CPU` 边界，及 `TASK_QUEUE_ENABLE=2` 图捕获冲突反例。
+- [Ascend NPU 序列并行量化 All-to-All 流水、异步队列限流与显存治理](wiki/inference/npu-ascend-sp-quanta2a-comm-overlap-and-memory.md) — `verified` · `chip: 910b, arm64` · Scale 尾部打包消 2,000 次 A2A、`(2,3,2)` 三段流水、SDMA vs AIV、静态池 `lag=0` / 回退 `lag>=1` 防双池 OOM、LRU 池与按序列分级常驻、纯 CPU 噪声重叠（含次流争抢 `12.4×` 与 `O`-INT8 无收益反例）。
+- [扩散链路的容量边界、条件缓存与测量归因](wiki/inference/diffusion-capacity-and-measurement.md) — `verified`限指定单变量/Profiler证据 · `chip: 5090, 910b` · SP前OOM、FP16存储、组件/整网分母、真实累加策略和请求排空；联合配方只留L4。
+- [语音解码常驻的启动检查、缓存边界与批次稳定性](wiki/inference/resident-decoding-and-batch-stability.md) — `verified` · `chip: 5090, x86, intel-f6m173` · vLLM 常驻服务启动期健康检查（热态检查 `10.8→0.03 s`）、分区编码缓存清理、编译缓存同键漂移、`batch_invariant` 权衡与低余量 OOM 退避反例。
+- [vLLM Recipes Agent API 与跨硬件配方实证校准](wiki/inference/vllm-recipes-api-and-cross-hardware-verification.md) — `verified` · `chip: 910c, 910b, 950, h100` · `recipes.vllm.ai` `llms.txt`/`.md`/`.json` 接口与 35B-A3B 混合 GDN/MoE 跨平台校准边界（NVIDIA/AMD `MTP=3 + nvfp4` vs Ascend 910C `DP2xTP1+EP2, MTP=1, MB=2048, MC2=3, D4_final`、`early_eos` 修复与 `cudagraph_capture_sizes` 截断坑）。
+
+### 数据管线优化（Data Pipeline · L2）
+- [CPU 视频质检的槽位调度、编码尾段与准入诊断](wiki/data-pipeline/cpu-video-qc-slot-scheduling.md) — `verified` · `chip: x86, xeon-8378c` · 同机批次排序缩短编码封装 7.47%，区分冷 PTS、内存预留和编码排空。
+- [Ray Data 多阶段流式管线调度、背压与周期冻结治理](wiki/data-pipeline/ray-data-scheduling-and-backpressure.md) — `verified` · `chip: 5090, x86` · 根除 40 s `IssueDetector` 冻结、小数 `num_cpus` 解锁 `ResourceBudget`、物理标定代价分片（8 卡极差 `1.58 s`）、Smith's Rule 门控前置与单分片直通（含 `tasks_in_flight=1` 及块间 `empty_cache()` 回滚反例）。
+
+---
+
+## L3 算子、量化与底层实现级（细粒度：Kernel、精度、零拷贝）
+
+### 推理优化（Inference · L3）
+- [Ascend 三平台 W8A8 GEMM 的布局、动态 M 与整网收益边界](wiki/inference/npu-ascend-w8a8-gemm-layout-and-dispatch.md) — `verified`（限已测五类 N/K） · `chip: 910b, 910c` · 910B1/910B3/910C 静态 NZ 权重与动态 M 边界、92 API 回放全正 vs 整网负例与 `5.39 GiB` 权重成本、UB `196,608 B` 越界与热缓存冲洗反例。
+- [Ascend 融合算子的数值合同、真实消费者与异步生命周期边界](wiki/inference/npu-ascend-operator-numerics-and-async-contracts.md) — `verified` · `chip: 910b, 910c` · 量化舍入与真实消费者绑定、非默认流 Ready/Free/重写生命周期、图捕获分层验收与七节点单核反慢 `6.69%/9.91%` 反例。
+- [Ascend 910B 稠密 INT8-PV Attention、全形状泛化与 Ascend C 算子开发](wiki/inference/npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md) — `verified` · `chip: 910b` · 双模式 8b/7b INT8-PV + K-4096 尺度共享、任意尾块 `0..4095` 魔数掩码与 `<=262K` 全形状泛化、Ascend C UB 错位/`PIPE_V` 投毒单测法（含 128 KB `L0C` 交错 `+39.4%`、融合 QKV `-2.4%` 与非关键路径反例）。
+- [扩散模型packed通信对齐与分片输出](wiki/inference/diffusion-packed-communication-and-sharded-output.md) — `verified`限5090指定范围；910B迁移为`hypothesis` · 字节对齐同机A/B、局部预测后聚合、CTA/FP8小块归约无收益边界。
+- [Blackwell 精度路径选择、VLM 量化离群保护与无损 BF16 优化](wiki/inference/gpu-blackwell-precision-and-vlm-quant-tradeoffs.md) — `verified` · `chip: 5090` · `sm_120` BF16/FP16-acc16/FP8/MXFP8 算力实测、VLM 激活离群保护、无损 BF16 优化与 5090 扩散同精度边界。
+- [多模型共驻 TensorRT 显存治理、精度护栏与选择性 CUDA Graph](wiki/inference/gpu-tensorrt-multi-model-vram-and-cuda-graph.md) — `verified` · `chip: 5090` · `USER_MANAGED` 共享工作区削峰（`-3.71 GiB/GPU`）、短/长窗分桶零回退、ViT 浅层 BF16 黑帧护栏、`aux_stream` 双流并发与选择性 CUDA Graph（含 `opt_level=5` + `MAX_B=16` 触发 Myelin `CUDA error 901` 回滚反例）。
+
+### 数据管线优化（Data Pipeline · L3）
+- [混合视频解码（NVDEC/CPU）、异步 CUVID、H.265 跳帧与非阻塞 NVENC DMA](wiki/data-pipeline/video-decode-nvdec-hybrid-and-nonref-skip.md) — `verified` · `chip: 5090, x86, intel-f6m173, xeon-8378c, iris-xe` · 5090 NVDEC `K=8` 拐点与 89/100 源像素验收、CUVID 异步 4 槽环与 `40` 槽池、纯 PyAV 头探针、短轨迹单路锁 `1` 线程（`4×`）与预处理 `16` 路拐点、CPU 软解 VP9 窗口复用（`-17.4%` CPU 与 AV1/C++ 反例）及多槽 Pinned Ring。
+- [视频重编码的编码器、码控、软硬编边界与 x264 档位选择](wiki/data-pipeline/video-encode-codec-and-x264-pareto.md) — `verified` · `chip: 5090, x86, iris-xe, arm64` · CPU 软编 H.264 vs GPU NVENC 场景分界（8×5090 默认整机 8 路 / 解锁 24 路）、严守分母与归因的 x264 CRF 扫描（离线 `veryfast/CRF20` `-23.7%` vs ARM64 在线生成 4 槽 Pinned Ring + `ultrafast/CRF18` `slot_wait 78 µs`）、隐式色彩范围转换回滚与 QSV 跨平台反例。
+
+---
+
+## Host CPU、内存、OS 内核与底层原理（`wiki/system/` & `wiki/concepts/`）
+
+### Host CPU / 内存 / OS 内核 / 工具（`wiki/system/`）
+- [Ascend 性能测量、工具边界与重叠诊断反例](wiki/system/npu-performance-measurement-and-evidence.md) — `verified` · `chip: 910b, 910c` · `Event.elapsed_time` 计时污染、910B3 `1600/1800 MHz` vs 910C `1850 MHz` 频率口径、Cube busy ≠ 有效算力、AIV 重叠消融反例与工具静默 `0` 样本故障。
+- [Linux 音视频推理的本地运行时与原生 CPU 准备](wiki/system/os-local-runtime-and-native-preprocessing.md) — `verified` · `chip: 5090, x86, intel-f6m173` · 隔离 PRoot 系统调用跟踪开销（`27.48→8.52 s`）、轻量解析延迟导入框架（`25.6→0.2 s`）与单纯依赖本地化/降并发无收益边界。
+- [昇腾 CANN 官方推理配方、Profiling 工具链与 Agent Skills 生态导览](wiki/system/npu-ascend-official-ecosystem-and-agent-tooling.md) — `seed` · `chip: 910b, 910c, 950` · 梳理 `cann-recipes-infer`、`awesome-ascend-skills`、`Ascend/msprof` 与 CANNBot 仓群（`cannbot-skills`/`cannbot`/`cannbot-knowledge`/`cannbot-dsl`/`cann-bench`/`cannbot-sentry`）分工与跨代迁移边界。
+
+### 底层硬原理（`wiki/concepts/`）
+- _（待沉淀：Roofline 与算术强度、Prefill Compute-bound vs Decode Memory-BW-bound、排队论与尾延迟等）_
+
+---
+
+## L4 实证案例与压测卡片（Cases）
+
+- [实证案例总表（`cases/index.md`）](cases/index.md) — 按芯片、模型架构、瓶颈与 `outcome`（含 `no-gain`）检索真实 Benchmark、消融与踩坑复盘。
+
+---
+
+## 统一探测工具与自动化脚本（Probes & Scripts）
+
+- [统一基线与 Profiling 探测包（`probes/README.md`）](probes/README.md) — GPU + NPU + Host CPU/NUMA/OS 全栈指纹、短窗口 Nsight/msprof 清单、DataLoader 二分脚本。
+- 全栈精确筛选：`python scripts/query_kb.py --help`
+- 结构与溯源校验：`python scripts/check_kb.py`

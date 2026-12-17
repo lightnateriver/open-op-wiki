@@ -1,0 +1,21 @@
+name: open-op-wiki Structural Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout open-op-wiki
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run open-op-wiki structural linter
+        run: python scripts/check_kb.py

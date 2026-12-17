@@ -1,0 +1,102 @@
+---
+title: "推理延迟与吞吐排查决策树"
+domain: inference
+granularity: L0
+accelerator: [gpu, npu]
+chip: any
+interconnect: any
+bottleneck: [compute, memory-bw, launch-bound, comm, memory-cap, cpu-bound, numa-remote, os-sched]
+status: seed
+updated: 2026-12-17
+tags: [playbook, triage, inference, llm-serving, ascend, npu]
+sources:
+  - cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md
+  - cases/2026-12-08-rtx5090-vlm-quant-balanced-pipeline-no-gain.md
+  - cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md
+  - cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md
+  - cases/2026-12-09-ascend-910b3-dit-roofline-and-no-gain-attempts.md
+  - cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-hybrid-opt.md
+  - cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-r5-hybrid-opt.md
+  - cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-r6-hybrid-opt.md
+  - cases/2026-12-16-35b-a3b-moe-gdn-three-track-production-serving.md
+  - cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md
+  - cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md
+  - cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md
+  - cases/2026-12-11-ascend-operator-fusion-numerics-and-consumer-ablation.md
+  - cases/2026-12-11-ascend-910b1-1p1d-decode-baseline-ablation.md
+---
+
+# 推理延迟与吞吐排查决策树
+
+> **状态说明**：本文件为初始 `seed` 排查骨架，后续随着你在具体框架（vLLM / SGLang / TensorRT-LLM 等）和硬件上的实测沉淀，持续补全阈值、命令和关联的 L1–L4 文档链接。
+> **核心铁律**：不要靠直觉直接调参；先收集基线指标，再把问题二分到 **排队 / Prefill / Decode / 通信 / CPU调度 / 显存容量** 中的具体一类，再选最低风险的优化粒度。
+
+## 0. 开查前必收基线信息
+> 统一采集口径参见 [`probes/env-topology.sh`](../probes/env-topology.sh) 与 [`probes/inference-profile-checklist.md`](../probes/inference-profile-checklist.md)。
+
+- **硬件与拓扑**：卡型、卡数、NVLink/PCIe 互联、显存容量与 HBM 带宽。
+- **软件栈**：推理引擎与精确版本、CUDA/PyTorch/NCCL 版本、完整启动命令与量化配置。
+- **负载画像**：输入/输出 Token 长度分布（P50/P95/P99）、并发数/QPS、Prefix 命中率、是否开启流式输出或 Speculative Decoding。
+- **基线指标**：TTFT（P50/P99）、TPOT / ITL（P50/P99）、端到端吞吐（tokens/s）、KV Cache 使用率、Queue 排队时长。
+
+## 1. 症状分流表（Symptom → 第一检查项 → 瓶颈定性）
+
+| 观测症状 | 第一检查项 | 若成立，瓶颈大概率是 | 优先查看粒度与方向 |
+| :--- | :--- | :--- | :--- |
+| **TTFT 高，且队列等待时间占比高** | 看引擎 metrics 的 `time_in_queue` vs `prefill_time` | 请求排队 / 调度阻塞（或 KV Cache 满导致抢占/换出） | **L1/L2**：检查并发上限、KV 显存余量、Chunked Prefill、Prefix Caching、PD 分离 |
+| **TTFT 高，队列不长，长 Prompt 下明显** | 看 Prefill 阶段 SM 利用率与算子占比 | **Prefill Compute-bound**（或长序列 Attention 算子慢） | **L2/L3**：Prefix Caching、Chunked Prefill、FlashAttention/FlashInfer 版本、TP 并行度或 PD 分离 |
+| **TPOT（ITL）高，单请求就慢** | 看 Decode 阶段 HBM 带宽利用率 vs 加速卡空隙（bubble） | 高带宽占用 → **Decode Memory-BW-bound**；大量空隙 → **CPU Launch-bound / AICPU 同步** | Memory-BW → **L3** 权重量化/KV 量化、提高有效 Batch；Launch-bound → **L2** CUDA Graph / ACL Graph、减少 Python/AICPU 调度开销 |
+| **TPOT 正常，但 P99 剧烈抖动（尖刺）** | 对照时间轴看尖刺是否与大 Prefill、GC、KV Preemption 或 Host 限流/THP 重合 | **Prefill 抢占 Decode**、**KV 驱逐重算** 或 **Host OS 抖动（`os-sched`）** | **L2/L1**：Chunked Prefill、控制 `max_num_batched_tokens`、PD 分离；Host 抖动转查 [host-os-triage.md](host-os-triage.md) |
+| **多卡扩展效率差（TP=4/8 提速弱）** | 看 Nsight / msprof 中 NCCL / HCCL AllReduce 与 All2All 占比，并查拓扑 | **通信受限（Comm-bound）**（如 5090 纯 PCIe、跨节点或跨非直连拓扑） | **L1/L3**：核对 `wiki/hardware/` 对应芯片互联卡（优先 NVLink/HCCS 域内 TP，纯 PCIe 优先 DP/量化单卡；单请求容量/时延受限的多模态扩散原生 SP 另见第 4 节与 [扩散 packed 通信与分片输出](../wiki/inference/diffusion-packed-communication-and-sharded-output.md)）、通信计算重叠 |
+| **吞吐上不去，KV Cache 远未打满** | 检查 `max_num_seqs`、请求到达并发、Tokenizer/API Server CPU | **上游供给/框架调度/CPU 预处理瓶颈** | **L2**：压测发压端、异步 Tokenizer/Detokenizer、多 Worker API 进程 |
+| **显存 OOM、频繁 Preemption，或整卡显存尚有 20+ GiB 空闲却突发 5–26 s 单步尖刺** | 检查 `torch.cuda.memory_stats()["num_alloc_retries"]`、单进程 `per_process_memory_fraction`、KV 分配比例与 CUDA Graph 显存 | **显存容量受限（Memory-cap）** 或 **过紧的进程级显存配额触发 `CUDACachingAllocator` 重试风暴** | **L2/L3**：多进程共卡（如 5090）优先调宽 `memory_fraction` 至 `retries==0` 并释放中间张量（详见 [NVIDIA RTX 5090 档案](../wiki/hardware/nvidia-5090.md)）；单服务场景再做 KV/权重量化与捕获档位收敛 |
+| **消费级 Blackwell（如 RTX 5090）切 FP16 或 8-bit 量化后端到端几乎无提速** | 确认是否开启 `allow_fp16_accumulation=True`、是否触发 SM90 专属路径报错，以及 VLM 推理是否被同机 NVDEC/NVENC/CPU 掩盖 | **默认 FP16 走 FP32 累加** 或 **多阶段管线已非计算瓶颈（量化收益被重叠稀释）** | **L3**：先做满无损 BF16 优化，再按 [Blackwell 精度与 VLM 量化权衡](../wiki/inference/gpu-blackwell-precision-and-vlm-quant-tradeoffs.md) 评估端到端增量与精度代价 |
+| **昇腾 NPU 开 `TASK_QUEUE_ENABLE=2` 后特定形状显存暴涨 `+6–15 GiB` 并跨请求 OOM + `SIGABRT`** | 对比 `torch.npu.max_memory_reserved()` 与 `npu-smi` 物理 HBM，检查是否向动态分配回退路径透传了 `lag=0` 无同步发射或通信缓冲池无限缓存多形状 | **异步队列堆积撑爆 PyTorch 缓存池、饿死底层 `NPUWorkspaceAllocator`（`memory-cap`）** | **L2**：仅静态池快路径用 `lag=0`，动态回退强制 `lag>=1`；多形状池加 LRU 上限；超长负载分级卸载文本编码器。见 [NPU SP 队列限流与显存治理](../wiki/inference/npu-ascend-sp-quanta2a-comm-overlap-and-memory.md) |
+| **单卡微基准算子显著提速（如 `1.26×`），或单卡开次流并发另一模块后，端到端无收益甚至反慢** | 在 `msprof`/`nsys` 跨卡时间轴看该核是否落入通信阴影，以及同卡 AI Core/SM 是否已被主任务打满 | **非关键路径优化被通信掩盖** 或 **单卡满载次流硬件核争抢（实测 910B3 AudioDecode 慢 `12.4×`）** | **L2/L3**：先定位跨卡关键路径再改核；满载卡优先重叠纯 Host CPU 线程而非再启设备次流。见 [910B 屋顶线与反例](../cases/2026-12-09-ascend-910b3-dit-roofline-and-no-gain-attempts.md) |
+| **昇腾自定义量化核零报错零 NaN 但小块/异形静默出乱码，或换形状后 75% 用例回退慢路径** | 用真实 shape + `±40.0` 尾部 padding 投毒单测扫 `wl=0..4095`、`sb=8/16/32` 与 `S1!=S2`；核对 `copy_ubuf_to_ubuf` 后是否缺 `pipe_barrier(PIPE_V)` 及尾块 padding `scOrig` 清零 | **Ascend C UB 流水线缺栅栏竞态 / K-Group 尾块尺度污染 / 形状准入过严回退慢路径** | **L3**：先过投毒单测再进整网，并用魔数尾掩码解锁全形状快路径。见 [910B INT8-PV 与 Ascend C 算子开发](../wiki/inference/npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md) |
+| **910C Dual-DP（`DP>=2`）正式窗口出现单次 10+ s 尖刺、新解码图桶未生效，或 `enable_fused_mc2=3` 长短混跑早停偏高 / Hybrid `ITL P99` 难破 `200 ms`** | 核查预热并发是否低于 `max(C, dp_size*4)`、配置中是否残留废弃 `cudagraph_capture_sizes`，及混合 chunked prefill 下 `MAX_NUM_BATCHED_TOKENS` 窗长与 `early_eos` 比例 | **Dual-DP 欠并发预热致 `ArgSort` rank 冷编译 / 旧字段静默钳制新图桶 / `MC2=3 + MB=4096` 早停（`11.8%–23.5%`）与 Hybrid 物理底限（`205.9–233.0 ms`）** | **L2/L3**：强制全并发预热；删除废弃 `cudagraph_capture_sizes`；将 `MB` 降至 **`2048`**（`0.5/1.0/3.0 QPS` `0.00%` eos，`ITL P99 -39%..-48%`）或 opt-in 开启 Decode-Only MC2 开关（全 QPS `0.00%` eos，`-7%..-12%` 吞吐）；严格 `<200 ms` `ITL P99` 切 PD 分离（`1P1D` 降 6× 至 `33.7–34.4 ms`）。见 [910C 档案](../wiki/hardware/ascend-910c.md)、[Round 6 复盘](../cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-r6-hybrid-opt.md) 与 [三线融合双机复核](../cases/2026-12-16-35b-a3b-moe-gdn-three-track-production-serving.md) |
+| **开启 MTP 投机采样后，并发越过低阈值（如 `>8`）TPOT 突增 2×+，或混合 GDN/Attn 解码单并发即 >50 ms** | 核对 `cudagraph_mode` 是否为 `PIECEWISE`、`max(cudagraph_capture_sizes)` 是否 `< max_num_seqs × (1 + num_speculative_tokens)`，以及 `TASK_QUEUE_ENABLE` 与机内 HCCS 拓扑 | **MTP 放大有效批大小跌回全 Eager / `PIECEWISE` 碎片图 Launch-bound** | **L2**：先将捕获档位扩至 `>= B×(1+k)`，再切 `FULL_DECODE_ONLY`（910B1 实测降 5.6×），并核对 D 端关 APC 与取消误设 `HCCL_INTRA_ROCE_ENABLE=1`。见 [Ascend 910B 1P1D 解码全图与 HCCS](../wiki/inference/npu-ascend-vllm-pd-decode-graph-and-hccs.md) |
+
+## 2. 二分排查步骤
+
+### Step 1：把端到端延迟拆开
+把一次请求拆成：`上游预处理/网络 + 引擎排队（Queue） + Prefill + Decode + Detokenize/回包`。先确认大头究竟在哪一段，禁止还没拆分就直接改模型量化或并行度。
+
+### Step 2：抓短窗口 Trace（避免全量抓包拖垮）
+GPU 用 Nsight Systems（`nsys`），昇腾 NPU 用 `msprof` / `torch_npu.profiler`，抓稳态下 **10–30 个 Decode step + 至少 1 次 Prefill**：
+- **Timeline 有大片空白（gaps）**：先查 CPU 调度、Tokenizer、Python 锁、CUDA Graph / ACL Graph 未命中、昇腾 AICPU 回退或同步点（`cudaStreamSynchronize` / `.item()`）；若伴随 CPU/NUMA/容器限流，转查 [host-os-triage.md](host-os-triage.md)。
+- **Timeline 很满但算力利用率低、内存带宽高**：典型 Memory-BW-bound，优先减访存量（按芯片原生精度能力选量化、融合 kernel、提升 batch 复用权重）。
+- **Timeline 很满且 Tensor Core / AI Core Cube 利用率高**：典型 Compute-bound，优先减计算量（Prefix Cache、低精度计算、切分并行）。
+
+### Step 3：单变量验证并留档
+每次只改一个配置或策略，复测同一负载并记录 **TTFT / TPOT / 吞吐 / 显存 / 精度** 五项；有效或踩坑后，按 `kb-ingest` 沉淀成 `cases/` 卡片并回写 `wiki/inference/`。
+
+## 3. 常见误判清单
+- **只看 `nvidia-smi` 的 GPU-Util**：该指标反映“一段时间内有 kernel 在跑的比例”，哪怕只有 1 个极小 kernel 或通信等待也能显示 90%+，必须看 Nsight 的 SM Active / Tensor Active / DRAM Throughput。
+- **单并发测 TPOT 下结论**：低并发下最容易被 CPU launch 或权重读带宽主导，与高并发稳态瓶颈完全不同。
+- **忽略 Prefix Cache 命中导致的测试失真**：压测重复 Prompt 若未区分冷/热缓存，会把 Prefill 延迟测得虚低；在 1P1D 分离架构的 Decode 节点上，若未显式关闭 APC（`--no-enable-prefix-caching`）且未做请求级盐隔离，长上下文实测 KV 占用率可被虚压至 `~13%`，彻底掩盖真实容量墙与排队 TTFT（详见 [Ascend 910B 1P1D 解码全图与 HCCS](../wiki/inference/npu-ascend-vllm-pd-decode-graph-and-hccs.md)）。
+- **凭孤立 GEMM 微基准盲上低精度量化**：在多引擎流水重叠的异构管线（如 SM + NVDEC + NVENC + CPU 并跑）中，即便 MXFP8 孤立算力达 BF16 的 `2.64×`，端到端增益也可能 `< 2%` 却把精度误差放大数倍；务必先做同口径端到端单变量 A/B。
+- **在非关键路径微核或满载卡次流上硬压耗时，或未对照纯 BF16 基准误判量化掉点**：昇腾 910B3 实证非关键路径 `unpack_vq` 提速 `1.26×` 端到端反 `+0.012 s`、满载卡次流并发 Audio/Video VAE 致 Audio 慢 `12.4×`；评估扩散量化精度时应同时对照纯 BF16 参考（避免把原 W8A8/INT8-QK 基线已有偏移误算成新算子退化）。
+- **把 `recipes.vllm.ai` 上游 GPU 配方直接当昇腾 910C 最优值**：NVIDIA/AMD 配方常用的 `MTP=2/3 + index_share_for_mtp_iteration=true` 与 `MB=8192` 迁到 910C Hybrid `C=16` 会导致 `pos2 < 20%` 与 ITL P99 `+56%`，`2–25 MB` 小矩阵 `W8A8_NZ` 亦比 BF16 ND 慢 `1.12x–3.00x`，必须走目标卡同口径消融（见 [vLLM Recipes 跨硬件校准](../wiki/inference/vllm-recipes-api-and-cross-hardware-verification.md)）。
+
+## 4. 扩散音视频分支：先判条件、DiT、解码和交付边界
+
+| 症状 | 首查/分支 | 避免误判 |
+|---|---|---|
+| 同秒数T2VA比I2VA慢 | 比较真实packed shape、每peer字节/对齐、FP8调用与padding计数；同机驻留A/B | prompt/条件不同会改变消息几何，不能直接断言少算或attention精度降低；见[通信](../wiki/inference/diffusion-packed-communication-and-sharded-output.md) |
+| 多图首请求OOM，尚未DiT | 找视觉位置插值/参考VAE等SP之前的临时量，记录失败申请及rank | “SP8”“之前都回收缓存”不保证所有阶段可分片；见[容量](../wiki/inference/diffusion-capacity-and-measurement.md) |
+| 组件明显变快而完整DiT未改善 | ABBA核对最慢rank、占比/重叠、实际命中、同精度累加与真实激活 | 选型组件约13%不等于全网13%；同cubin不重复计时，静态资源不当性能 |
+| 预热快/慢差很大 | 分开加载、编译、形状首次触达、完整预热与正式，核对实际step与权重/表指纹 | 第一个shape/JIT不能当稳态；少量正式样本不报p99；8步/20步/50步不能混算 |
+| 条件重叠后卡死/峰值增加 | 查两支权重/工作区同时驻留和跨rank collective次序 | 不以“独立组”保证无死锁；联合重叠收益只留[案例](../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)，默认关闭 |
+
+模型build/load/quantize计数与CPU master身份、输出帧数、真实后端kernel必须可观测；技术/逐位/抽帧/人工口型听音独立验收。native-stream组件、离线保存、在线inference、HTTP至轮询完成分别计时，不相加重叠区段、不把跨节点历史提升全归一个开关。外部任务污染后的旧数据保留但不用来认定收益。
+
+## 5. Ascend 算子开发与测量排障分流
+
+| 症状 | 下一检查项 | 参考 |
+|---|---|---|
+| 融合核更少却慢于已有优化 | 冻结当前两核/子图控制，区分producer、第一消费者和完整请求 | [数值与消费者合同](../wiki/inference/npu-ascend-operator-numerics-and-async-contracts.md) |
+| 热缓存快、真实模型无收益 | 对齐缓存轨迹、准备成本、权重所有权和必要offload，不把冲洗当整网 | [GEMM布局与分派](../wiki/inference/npu-ascend-w8a8-gemm-layout-and-dispatch.md) |
+| 换M/行位置或图复用后静默差异 | 检查完整有效token、原生投影舍入、Ready/Free和下一epoch重写 | [图与生命周期案例](../cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md) |
+| Cube busy高或MTE活动大却有差额 | 核对实际运算量、端点、同窗时钟与重叠；未定位差额保持未知 | [测量与证据](../wiki/system/npu-performance-measurement-and-evidence.md) |
+| load通过但模型首调用失败 | 在最终路径完成注册/身份预检，再执行代表性native launch | [工具边界案例](../cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md) |

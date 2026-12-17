@@ -1,0 +1,99 @@
+---
+title: "扩散链路的容量边界、条件缓存与测量归因"
+domain: inference
+granularity: L2
+accelerator: [gpu, npu]
+chip: [5090, 910b, 910c]
+interconnect: [pcie, hccs]
+bottleneck: [compute, comm, memory-cap, launch-bound]
+model_arch: [diffusion, vlm, audio]
+hardware: "4/8x RTX 5090；4/8x Ascend 910B/910C，具体子型号见正文"
+stack: "CUDA侧 PyTorch 2.12.0+cu130 / Triton 3.7 / SageAttention 2.2；NPU侧 torch-npu 2.10.0.post4/post7 / CANN 9.1–9.2.1"
+os_env: "Linux；内核、容器与Host型号不作跨环境推断"
+status: verified
+updated: 2026-12-11
+sources:
+  - cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md
+  - raw/2026-12-08-diffusion-evidence-register.json
+  - cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md
+  - cases/2026-12-09-ascend-910b3-dit-roofline-and-no-gain-attempts.md
+  - cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md
+  - cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md
+  - cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md
+---
+
+# 扩散链路的容量边界、条件缓存与测量归因
+
+## 一句话结论
+
+先确认**哪一个阶段产生了哪类活跃张量**，再选缓存、分片、暂存或allocator策略；组件更快、显存更少与完整请求更快是三个独立结论。下面的`verified`限定于逐项单变量/Profiler证据，不认证总案例中的联合配方。
+
+## 适用前提（When to use）
+
+- 多条件扩散/音视频推理，阶段包括媒体准备、视觉/文本、固定条件、迭代DiT、VAE和输出编码。
+- 有真实rank调用计数/身份、请求排空快照、分配器高水位和时间采样；知道采样间隔及可能遗漏短峰。
+- 先冻结权重、表、scheduler、codec、时长、输入尺寸/数量与实际步数。CLI20/50必须对应实际20/50次DiT，不把终点数21/51当执行数。
+
+## 多硬件适配矩阵（Hardware Matrix）
+
+| 芯片 | 已有证据 | 适用范围与No-Gain边界 |
+|---|---|---|
+| `5090` | 32GB容量下视觉SP前OOM现场；组件并行数值/单步诊断；同精度GEMM逐层检查 | 单图/五图与9张极端纵图不是同容量；局部打包/选型快而整步不足1%；重叠需额外峰值预算 |
+| `910b` | 910B1共享FP16存储配对、910B3三VAE组件/VC组合与40组全形状压力矩阵实证 | B1/B2/B3标签必须独立；旧阶段清理下35项完成不认证新请求末清理策略；50步2K Veda单样本无稳定E2E收益、Spark同queue回退，详见下文；910B3下须区分`TASK_QUEUE_ENABLE=2`静态池`lag=0`与动态回退`lag>=1`防`NPUWorkspaceAllocator` OOM，常规负载（`<=146K`）全常驻而超长满载（`146K–234K`）卸载大文本编码器，超`262,144` tokens触发UB回退（详见[NPU SP队列与显存治理](npu-ascend-sp-quanta2a-comm-overlap-and-memory.md)）；CUDA算法结论不迁移 |
+
+## 单变量与Profiler证据
+
+### 1. SP前的视觉临时量不会由下游SP自动省掉
+
+9张320×1280参考图被默认短边2048放大为2048×8192，视觉输入589824行。位置插值在序列split之前构造全量临时张量，单次申请约10.12GiB；冷首请求历史已清空其他GPU计算仍在此OOM，实际DiT0次。另一次重叠实验同输入也失败，但不同机器/快照不构成精确峰值A/B。不能称为VAE解码/上次请求缓存导致。
+
+应先移动/分块这个阶段的计算或在明确业务边界内限制输入面积，而不是只调低DiT步数或声称开启SP8必然够用。当前结果只定位容量点，没有证明任何未测修复有效。1:4素材是引擎压力，不是接口合规样例。
+
+### 2. 相同张量dtype也可能因底层累加策略而不同
+
+视觉SP首版单图末输出relRMSE约0.04333，第一差异定位于不同M下FC2的BF16低精度累加截断；保持BF16输入/权重并在两侧关闭该截断后，单图/五图完整条件输出maxabs0。不能用只检查QKV或首层attention掩盖后续误差。
+
+音频FP32卷积的TF32首版超过1e-4门槛；两侧关闭TF32后真实Encoder/Decoder输出及halo接缝误差约1e-6，通过原门槛。算法dtype与实际TensorCore累加模式要一起记录。完整视频/听音仍需另外验收。[案例G06–G08/F03](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)
+
+### 3. 共享FP16存储首先是内存收益
+
+910B1同机单图5秒20步、native-stream不变，单变量只变Linear存储：allocated40.137→31.121GiB，按原40.137GiB分母降低22.46%；E2E78.189→77.644s，按原78.189s仅0.697%且每组一条。146个Linear参数/缓冲字节9,694,132,608→4,847,686,016，其他Conv/Norm保留原精度；旧decoder约4.51GiB在两组都还存在，不能把它说成新泄露或混算旧放置版本。[案例G11](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)
+
+CPU master、锁页副本是Host预算；H2D变快不保证进程PSS同步降低。不得把CUDA约4.52GiB/卡锁页代价标作GPU显存收益。
+
+## 何时别用与无收益场景（When NOT to use / No-Gain）
+
+### 无明显收益场景
+
+- **组件选型不能代替整网**：5090五图首层真实权重＋随机激活，FFN down3.903→3.387ms；真实完整DiT5850.175→5805.991ms，按原整步仅降低0.755%，另一个shape也不足1%，未证明稳定收益；1200项逐层bitwise通过不等于有意义的E2E收益。
+- **消除不是关键路径的拷贝**：200次BF16补齐复制约84.521/113.464ms；移除后3200个真实Linear和完整预测一致，整步5746.128→5728.632ms、9519.139→9456.409ms，相对各原整步仅降低0.304%/0.659%，时间漂移存在。SwiGLU打包融合20步137.206→136.288s、212.326→210.421s，相对各原E2E也仅单样本不足1%；保留原路径，不宣称优化有效。
+- **短音频并行**：同FP32策略5秒decode0.05536→0.04943s，小幅绝对节约；相对原TF32快路径0.04076s反慢。10/15秒组件与5秒的调用/halo摊销条件分界应保留，不能笼统“八卡更快”。
+- **静态资源代理无收益**：Sage变体spill为0仍更慢、相同cubin无需重新GPU计时；CTA数、源代码更短、L2政策窗口不代替动态关键路径实测。
+- **NPU稀疏/图模式的负载边界**：8×910B1、50步、2K、相同queue2的Laser177.50→Veda175.67s，只有一条后续请求，Refiner/解码不在Base attention加速范围，不能证明稳定整网收益。相同queue1 Spark在768P122.49→132.42s、2K186.19→193.71s反慢，未定位单一底层原因；不能与queue2或未预热首请求混算。历史实验只作反例，当前质量要求排除稀疏配方。[案例N17/F20](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)
+
+### 负优化与副作用
+
+- `empty_cache()`仅回收未用allocator缓存；已被活跃张量/请求引用持有的空间不会释放，更不能修复SP前的单次大申请。allocated/reserved与驱动显存分开，不凭驱动基线残留判泄露。
+- 并发条件准备会同时持有两分支工作区；之后offload并不抹掉先前重叠高水位。该实现是**联合实验**，具体收益/额外峰值只留[案例G17/F04/F05](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)，不升格为通用性能规律；默认关闭。独立NCCL组仍可能因调度次序卡死，不以“分组了”替代collective依赖审核。
+- 固定参考时间不意味着主DiT参考hidden恒定：实测50层attention/FFN gate皆非零。固定条件缓存和主DiT K/V缓存是条件A与B，不可互换。
+
+## 关键配置与落地要点
+
+- 请求作用域缓存/实例级适配器复用原框架，异常路径释放和下一请求重算；不全局patch原生类。时间表资产缺失/指纹不符前置拒绝，不静默用错表/重新推理。
+- 模型变体/权重/LoRA、时间序列/shift/步数和条件时间决定AdaLN表；prompt文字和参考数量本身不是表key。保持既有调度器和modulation接口，表模式物理不加载被替代参数；其完整收益/联合接入只留案例。
+- 流式decoder应在原tile/overlap/因果范围内分工、RGB8/D2H/编码有界排空；不能把全局attention任意切成互不看见的小块。legacy/lightning/native-stream后端保留独立选择与回退；性能/精度及版本边界见案例G10。
+- **静态权重缓存与图捕获分层边界（Ascend 910B/910C 实证）**：静态 NZ / 合并投影缓存与请求内条件缓存是不同生命周期对象——自定义合并权重缓存约占 **`5.39 GiB/逻辑设备`** 空间代价，offload 路径须在 H2D 恢复后持有租约、迁移前退休并把必要准备计入完整请求（92 个真实投影 API 全正不代表 23 个完整模型格全正，详见 [GEMM 三平台案例](../../cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md)）；图捕获须分层独立验收 eager、50 层 capture 容量、首输入与完整轨迹（详见 [图与生命周期案例](../../cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md)），计时端点与重叠活动解释见 [Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md)。
+
+## 验证方式与观测指标（How to verify）
+
+1. OOM：rank、阶段、shape、时间、失败申请量、allocated、reserved中未用量、驱动空余；没进入DiT就记0实际调用，非“完成1step”。
+2. 逐阶段时间以wall或events明确边界；CPU/GPU同名annotation去重，重叠通信不重复累计。单步GPU空档不足1%的trace不支持“仅消除launch能快30%”。
+3. 同shape预热后排空编码/哈希，检查模型与CPU master身份/加载计数、表切换数及allocated/PSS。首次触达/不同shape/新表增长与持续增长分开；短矩阵不证明长期无泄露。
+4. 顺序保留失败和未执行记录；schema/脚本故障不算数值失败；技术、抽帧、人工口型/听音分列。一次正式请求不能冒充p50/p99。
+5. 退出核对完整进程树、各卡计算PID、Host CPU master释放及驱动基线；外部任务存在时不作全机归零断言，不清理他人任务。
+
+## 来源与关联
+
+- [完整案例、四桶和数据来源](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)：S06/S12/S14/R21–R25/R35/R46；以及 910B3/910C 实证 [8×910B3 全链路消融](../../cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md) · [Ascend 三平台 W8A8 GEMM 边界](../../cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md) · [Ascend 图捕获与异步生命周期验收](../../cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md)。
+- [通信和分片输出](diffusion-packed-communication-and-sharded-output.md)；[NPU SP 队列限流与显存治理](npu-ascend-sp-quanta2a-comm-overlap-and-memory.md)；[Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md)；[Blackwell精度权衡](gpu-blackwell-precision-and-vlm-quant-tradeoffs.md)；[常驻语音解码与低余量 OOM 退避](resident-decoding-and-batch-stability.md)。
+- [推理L0](../../playbooks/inference-triage.md)；[Host L0](../../playbooks/host-os-triage.md)；[5090硬件](../hardware/nvidia-5090.md)；[910B硬件](../hardware/ascend-910b.md)；[910C硬件](../hardware/ascend-910c.md)。
