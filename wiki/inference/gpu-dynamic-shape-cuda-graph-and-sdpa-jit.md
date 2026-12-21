@@ -11,7 +11,7 @@ hardware: "通用 CUDA GPU（多分辨率视觉 ViT 场景；具体硬件收益�
 stack: "PyTorch 2.x + CUDA 12.x+ + cuDNN 9.x + TorchInductor + 自定义 CUDA Kernel"
 os_env: "Linux 容器环境"
 status: seed
-updated: 2026-12-17
+updated: 2026-12-21
 tags: [cuda-graph, vit, dynamic-shape, cudnn, sdpa, efficient-attention, gpu-hac, upgma, torch-compile, autocast]
 sources: []
 ---
@@ -57,7 +57,7 @@ sources: []
 ### 负优化与副作用（Regression / Pitfalls）
 - **静态编译 `autocast(cache_enabled=False)` 与推理期 `True` 混用触发 Dynamo 重编译风暴**：若图捕获预热期对某形状以 `cache_enabled=False` 编译，随后在推理期以 `cache_enabled=True` 调用同一编译图，会触发 TorchDynamo guard 失配并在正式窗口引发长达十余秒以上的运行期重编译停顿。**铁律**：进入 `torch.compile` 的静态形状必须 100% 留在 CUDA Graph 内仅做 replay，绕过图捕获的形状绝不送入已编译对象。
 - **对含 `allow_fp16_accumulation=True` 的 ViT 直接上 `torch.compile(..., dynamic=True)` 替代罕见 shape 回退**：动态编译冷启动耗时高，且在部分深层 ViT 上叠加工厂图融合后容易放大特征数值偏移；相比之下，零预热的 `EFFICIENT_ATTENTION` 回退分流更稳健。
-- **FP16 多图合批与 SDPA 切后端的微小数值偏移**：多图合批（`B=8/4/2`）改变 FP16 GEMM 累加顺序，且长尾样本切换 `EFFICIENT_ATTENTION` 路径可能带来轻微绝对误差放大；若下游合同要求与 `B=1` 基线严格逐位一致，应回退为 `B=1` CUDA Graph + 统一 cuDNN SDPA。
+- **FP16 多图合批数值偏移、硬阈值离散聚类分叉陷阱与场景分界（条件 A vs 条件 B）**：多图合批（`B=8/4/2`）改变 FP16 GEMM 累加顺序、长尾切换 `EFFICIENT_ATTENTION` 路径可能带来微小无偏绝对误差；更关键的是，若后处理含硬阈值离散分支（如 UPGMA 距离阈值 `d = θ` 层次聚类），当任意 patch 对距离紧贴阈值时，极微小的 FP16 舍入即可改变单次簇合并决策并引发可感知的离散分数跳变——**即便是未修改基线自身连跑两轮也会在个别边界样本上出现此类跳变**，切忌未先标定原版自跑底噪就将其误诊为算子错误。选型分界：**条件 A（生产大规模质检/清洗/打标）**优先采用多批次 CUDA Graph + 罕见形状 `EFFICIENT_ATTENTION` + 确定性单核 GPU 聚类（固定图库与确定性聚类还能消除动态批与 CPU 调度漂移，使优化版自身两轮复跑一致性显著优于动态基线）；**条件 B（与既有 `B=1` 历史库做严格逐样本数值回归审计）**应回退为单图 `B=1` CUDA Graph + 统一 cuDNN SDPA。
 
 ## 关键配置与落地要点
 - 多进程同机启动 `torch.compile` 时，对 `TORCHINDUCTOR_CACHE_DIR` 与自定义 `nvcc` `.so` 编译产物加 `fcntl.flock` 文件互斥锁，由首进程编译一次、兄弟进程直接命中磁盘缓存，缩短冷启预热时间。
@@ -66,6 +66,7 @@ sources: []
 
 ## 验证方式与观测指标（How to verify）
 - **必看指标**：CUDA Graph 捕获数/命中率/回退数、单卡功耗与 SM 占用率（警惕 GPU-Util `100%` 但功耗远低于满载的小 Block 假满载）、罕见 shape `rep1 vs rep2` 首调/复调延迟、端到端分类/回归 `mean_abs` / `p99_abs` / 阈值翻转率。
+- **法医级精度验收口径**：对含硬阈值聚类或离散边界的 FP16/BF16 管线，必须先采集「未修改基线自跑 `r1 vs r2`」标定自身底噪，再同步核查优化版相对基线的有符号均值（验证零系统方向偏置）、按合批/非合批分辨率分层定位偏差来源、多业务阈值（如 `0.3/0.5/0.7/0.8/0.9`）一致率，以及优化版自身 `r1 vs r2` 复跑稳定性。
 - **单元测试**：启动期强制运行 GPU HAC vs SciPy 变长混合样本（如 `n=[128, 96]`）规范化分区等价校验，以及全图库双种子 `torch.equal` 逐位校验。
 
 ## 关联条目

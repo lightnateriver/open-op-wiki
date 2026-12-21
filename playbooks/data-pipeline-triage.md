@@ -7,7 +7,7 @@ chip: any
 interconnect: [numa, pcie, any]
 bottleneck: [io-bound, cpu-bound, memory-cap, launch-bound, numa-remote, os-sched]
 status: seed
-updated: 2026-12-17
+updated: 2026-12-21
 tags: [playbook, triage, data-pipeline, dataloader]
 sources:
   - cases/2026-12-08-cpu-video-qc-pipeline-ablation.md
@@ -77,3 +77,4 @@ sources:
 - **异步多槽 Pinned DMA 环不配 `cudaEvent` 围栏或槽数小于并发子批数**：高并发下不会报错但会静默覆写前一批读出缓冲（实测 `0.6%` 样本分数串片），务必确保 `ring_slots >= max_inflight × sub_slots` 并加逐槽事件围栏。
 - **用固定 CRF 的慢 preset 推断压缩率，或忽略消费卡 NVENC 整机并发上限**：x264 固定 `CRF 18` 下 `fast`/`medium` 反慢 `1.9×–2.4×` 且体积增加 `+4.4%–5.0%`；8×RTX 5090 默认消费卡驱动整机仅限 8 路 NVENC（开满 24 路需特定解锁），切硬编或不同轮次软硬对照必须按同轮同负载与实际视频包码率复核（详见 [视频重编码与码控选型](../wiki/data-pipeline/video-encode-codec-and-x264-pareto.md)）。
 - **调小分片不改 `batch_size`、按文件字节降序排异构视觉任务，或不验 ABI 就合共享解码缓存**：当 `chunk_size <= batch_size` 时 `prefetch>=2` 会静默失效；对 OCR 与原生分辨率 ViT 按字节降序会把高字密小图和异构小分辨率排在队尾放大长尾；跨 venv 合并 `/dev/shm` RGB 缓存前必须做真实样本 SHA-256 逐位校验，避免色度/解码库差异静默引入像素偏移（详见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md)）。
+- **只压 GPU 算子推理耗时，忽视多算子完工极差与后段串行发布尾延迟**：多算子常驻管线若等全部算子完工后再拉外部子进程串行合并、拷贝、建表与建索引，会在推理结束后暴露大段全卡空等尾延迟并让早完工算子白等关键路径；按总 GPU-s 做对称负载均衡压窄完工极差，并将发布初始化前移至 `t=0` 进程内、按算子完工即时异步建表，可显著削减暴露尾延迟（详见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md)）。

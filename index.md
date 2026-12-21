@@ -60,7 +60,7 @@
 ## L3 算子、量化与底层实现级（细粒度：Kernel、精度、零拷贝）
 
 ### 推理优化（Inference · L3）
-- [异构多形状视觉 ViT 的多批次 CUDA Graph、SDPA JIT 治理与精确 GPU 层次聚类](wiki/inference/gpu-dynamic-shape-cuda-graph-and-sdpa-jit.md) — `seed` · `chip: 5090, h100` · 主导/Top-K 多批次 CUDA Graph 银行与 stride 守卫、`EFFICIENT_ATTENTION` 消 cuDNN v9 SDPA 首调 JIT、变长 `<<<B, 512>>>` 精确 GPU UPGMA 聚类（凸单调剪枝定理），含 `B<=8` eager、`autocast` 重编译风暴与 `dynamic=True` 数值偏移反例。
+- [异构多形状视觉 ViT 的多批次 CUDA Graph、SDPA JIT 治理与精确 GPU 层次聚类](wiki/inference/gpu-dynamic-shape-cuda-graph-and-sdpa-jit.md) — `seed` · `chip: 5090, h100` · 主导/Top-K 多批次 CUDA Graph 银行与 stride 守卫、`EFFICIENT_ATTENTION` 消 cuDNN v9 SDPA 首调 JIT、变长 `<<<B, 512>>>` 精确 GPU UPGMA 聚类（凸单调剪枝定理）、硬阈值离散聚类分叉与四维法医精度验收（条件 A/B 分界），含 `B<=8` eager、`autocast` 重编译风暴与 `dynamic=True` 数值偏移反例。
 - [Ascend 三平台 W8A8 GEMM 的布局、动态 M 与整网收益边界](wiki/inference/npu-ascend-w8a8-gemm-layout-and-dispatch.md) — `verified`（限已测五类 N/K） · `chip: 910b, 910c` · 910B1/910B3/910C 静态 NZ 权重与动态 M 边界、92 API 回放全正 vs 整网负例与 `5.39 GiB` 权重成本、UB `196,608 B` 越界与热缓存冲洗反例。
 - [Ascend 融合算子的数值合同、真实消费者与异步生命周期边界](wiki/inference/npu-ascend-operator-numerics-and-async-contracts.md) — `verified` · `chip: 910b, 910c` · 量化舍入与真实消费者绑定、非默认流 Ready/Free/重写生命周期、图捕获分层验收与七节点单核反慢 `6.69%/9.91%` 反例。
 - [Ascend 910B 稠密 INT8-PV Attention、全形状泛化与 Ascend C 算子开发](wiki/inference/npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md) — `verified` · `chip: 910b` · 双模式 8b/7b INT8-PV + K-4096 尺度共享、任意尾块 `0..4095` 魔数掩码与 `<=262K` 全形状泛化、Ascend C UB 错位/`PIPE_V` 投毒单测法（含 128 KB `L0C` 交错 `+39.4%`、融合 QKV `-2.4%` 与非关键路径反例）。
@@ -77,7 +77,7 @@
 ## Host CPU、内存、OS 内核与底层原理（`wiki/system/` & `wiki/concepts/`）
 
 ### Host CPU / 内存 / OS 内核 / 工具（`wiki/system/`）
-- [ARM64 与多核容器 cgroup NUMA 绑核、跨算子 `/dev/shm` 像素缓存与 GPU 逐位 LUT 预处理](wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) — `seed` · `chip: arm64, kunpeng, x86` · 容器 `cpuset > cpu.max` 唯一核封顶消 CFS 限流、8 位 PCI 域 NUMA 兼容解析、跨 venv ABI 自检统一 `/dev/shm` RGB 缓存、GPU 256-LUT 卸载、`chunk_size >= 2 × batch_size` 预取对齐与防队列倒置、ONNX `HEURISTIC` vs `DEFAULT` 反例。
+- [ARM64 与多核容器 cgroup NUMA 绑核、跨算子 `/dev/shm` 像素缓存与 GPU 逐位 LUT 预处理](wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) — `seed` · `chip: arm64, kunpeng, x86` · 容器 `cpuset > cpu.max` 唯一核封顶消 CFS 限流、8 位 PCI 域 NUMA 兼容解析、跨 venv ABI 自检统一 `/dev/shm` RGB 缓存、GPU 256-LUT 卸载、`chunk_size >= 2 × batch_size` 预取对齐与防队列倒置、多算子完工极差收敛与进程内异步早发布削尾，及 ONNX `HEURISTIC` vs `DEFAULT` 反例。
 - [Ascend 性能测量、工具边界与重叠诊断反例](wiki/system/npu-performance-measurement-and-evidence.md) — `verified` · `chip: 910b, 910c` · `Event.elapsed_time` 计时污染、910B3 `1600/1800 MHz` vs 910C `1850 MHz` 频率口径、Cube busy ≠ 有效算力、AIV 重叠消融反例与工具静默 `0` 样本故障。
 - [Linux 音视频推理的本地运行时与原生 CPU 准备](wiki/system/os-local-runtime-and-native-preprocessing.md) — `verified` · `chip: 5090, x86, intel-f6m173` · 隔离 PRoot 系统调用跟踪开销（`27.48→8.52 s`）、轻量解析延迟导入框架（`25.6→0.2 s`）与单纯依赖本地化/降并发无收益边界。
 - [昇腾 CANN 官方推理配方、Profiling 工具链与 Agent Skills 生态导览](wiki/system/npu-ascend-official-ecosystem-and-agent-tooling.md) — `seed` · `chip: 910b, 910c, 950` · 梳理 `cann-recipes-infer`、`awesome-ascend-skills`、`Ascend/msprof` 与 CANNBot 仓群（`cannbot-skills`/`cannbot`/`cannbot-knowledge`/`cannbot-dsl`/`cann-bench`/`cannbot-sentry`）分工与跨代迁移边界。

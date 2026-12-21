@@ -11,7 +11,7 @@ hardware: "多 Socket ARM64 / x86_64 容器宿主机 + 多卡加速节点（具�
 stack: "Linux cgroup v1/v2 + Python / Pillow (libjpeg) + PyTorch 2.x + ONNX Runtime GPU"
 os_env: "Linux 容器（cgroup cpu.max / cpu.cfs_quota_us 与 cpuset 暴露核数不一致场景）"
 status: seed
-updated: 2026-12-17
+updated: 2026-12-21
 tags: [arm64, x86, numa, cgroup, cfs-throttling, shm-cache, gpu-lut, pillow, onnxruntime, queue-scheduling, prefetch]
 sources: []
 ---
@@ -50,6 +50,9 @@ sources: []
    - **预取静默失效坑**：当作业分片 `chunk_size` 被切细后小于或等于算子默认 `batch_size` 时，每片退化为单个整批，后台 `prefetch >= 2` 静默失效，引发首段爬坡慢与块间 GPU 空转波谷；务必保持 **`chunk_size >= 2 × batch_size`** 恢复流水重叠。
    - **异构长尾队列倒置**：对 OCR 与原生分辨率 ViT，按总 JPEG 字节降序往往把“大尺寸规整/少字照片（耗时短）”排在前面，反而把“小字节高文字密度截图”和“罕见小分辨率异构块”推到队尾拖垮墙钟；应改为 OCR 按 `(-rows, avg_bytes)` 优先、异构 ViT 按 `+sum(bytes)` 优先入队，将重尾任务提前派发。
    - **ONNX Runtime GPU 变长卷积搜索**：对变长宽文本行识别等动态卷积输入，应显式评估 `cudnn_conv_algo_search=HEURISTIC` 与 `EXHAUSTIVE` 的首调开销及输出一致性，避免误切 `DEFAULT`。
+5. **多算子完工极差收敛与算子级进程内异步早发布**：
+   - 在多算子常驻管线中，若采用跨卡中继且等全部算子完工后再拉起外部子进程串行执行结果合并、校验、文件拷贝、建表与索引构建，会在关键路径后暴露大段全卡空等尾延迟（常占端到端 `~20%`），同时早完工算子在推理窗内长时间空等最慢算子。
+   - **均衡收敛 + 异步削尾**：取消跨卡中继、按各算子总 GPU-s 做重算子独占卡 + 余卡对称负载均衡以压窄最先与最晚算子的完工极差；同时将发布上下文初始化与建表库导入前移至 `t=0` 进程内完成，任一早完工算子在 GPU 推理窗口内直接交由后台线程池并发建表/建索引并异步同步状态文件，使推理结束时仅暴露最晚单表与原子发布清单的落盘耗时。
 
 ## 何时别用与无收益场景（When NOT to use / No-Gain）
 
