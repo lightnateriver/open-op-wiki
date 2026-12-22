@@ -3,19 +3,20 @@ title: "Ray Data 多阶段流式管线调度、背压与周期冻结治理"
 domain: data-pipeline
 granularity: L2
 accelerator: [cpu, gpu]
-chip: [5090, x86]
+chip: [5090, x86, intel-f6m173]
 interconnect: pcie
 bottleneck: [os-sched, cpu-bound, launch-bound]
 model_arch: [vlm, data-only]
-hardware: "8x NVIDIA RTX 5090 (PCIe) + 256-vCPU Linux x86_64"
-stack: "Ray Data 2.54 + PyTorch 2.9/2.10"
-os_env: "Linux x86_64, 256 logical CPUs, large tmpfs /dev/shm"
+hardware: "8x / 8×8x NVIDIA RTX 5090 (PCIe) + 256–264 vCPU Linux x86_64"
+stack: "Ray Data 2.54 / Ray Cluster local-mp + PyTorch 2.9/2.10 + SQLite + Lance"
+os_env: "Linux x86_64, 256–264 logical CPUs, large tmpfs /dev/shm"
 status: verified
-updated: 2026-12-08
-tags: [ray-data, scheduling, backpressure, issue-detector, resource-budget, load-balance]
+updated: 2026-12-22
+tags: [ray-data, scheduling, backpressure, issue-detector, resource-budget, load-balance, multi-tier, sqlite-wal, checkpoint]
 sources:
   - cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md
   - cases/2026-12-08-rtx5090-multi-model-video-qc-trt-pipeline.md
+  - cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md
 ---
 
 # Ray Data 多阶段流式管线调度、背压与周期冻结治理
@@ -32,7 +33,7 @@ sources:
 
 | 平台 / 芯片 | 对应实现或关键开关 | 实证状态 | 典型收益与拐点 | 平台特有坑点 / 无收益边界 |
 | :--- | :--- | :--- | :--- | :--- |
-| NVIDIA RTX 5090 + x86 (`5090 / x86`) | `DataContext.issue_detectors_config.detectors = []`；CPU Actor `num_cpus=0.25`；小块 + 无状态 LRU；物理代价分片 `5.0 + dur + 0.35*MB` + 尾块 `80→48`；Smith's Rule 门控重排 | `verified` | 消除 `36–42 s` 冻结；`StreamingRepartition` 积压 `846→1`；8 卡 SM 极差 `±0.6%` / 1.7 万条完工极差 **`1.58 s (0.86%)`**；单分片直通 `-79.6%`；Smith's Rule 跳过 `604` 条重模型且重试 `60→0` | 设 `tasks_in_flight=1` 反致排空尾 `+44 s`；块间频繁 `empty_cache()` 触发同步停顿；仅按时长分片忽略 4K 高码率会导致 8 卡严重偏斜 |
+| NVIDIA RTX 5090 + x86 (`5090 / x86 / intel-f6m173`) | `DataContext.issue_detectors_config.detectors = []`；CPU Actor `num_cpus=0.25`；小块 + 无状态 LRU；物理代价分片 `5.0 + dur + 0.35*MB` + 尾块 `80→48`；Smith's Rule 门控重排；多档离线真 UHD 边界（`min>=1440 & max>1920`）+ 375 节点 Head 临时 SQLite `WAL + synchronous=OFF + 128 MiB cache` 与并行校验 | `verified` | 消除 `36–42 s` 冻结；`StreamingRepartition` 积压 `846→1`；8 卡 SM 极差 `±0.6%` / 1.7 万条完工极差 **`1.58 s (0.86%)`**；单分片直通 `-79.6%`；Smith's Rule 跳过 `604` 条重模型且重试 `60→0`；修正方屏误判 UHD 并配混合非 4K 预设后 498h 主体提速 `+29.6%`（3,000h 8 机偏斜 `9.0 s / 0.28%`）；375 节点 SQLite 尾窗 `2.647→1.198 s`（`2.21×`）、总计 `-49.3%` | 设 `tasks_in_flight=1` 反致排空尾 `+44 s`；块间频繁 `empty_cache()` 触发同步停顿；仅按时长分片忽略 4K 高码率致 8 卡偏斜；将 `1440×1440/1920×1440` 误判 UHD 致回退并反复驱逐 NVENC；长视频盲目将 `shard_frames` 从 `4096→8192` 仅 `+0.55%` 却毁编译指纹引发 `291 s` 冷编译与 VRAM `+1.52G` |
 | 其他 NVIDIA GPU (`h100` 等) | 同上 Ray Data 调度器层机制 | `hypothesis` | 预计同样适用于长寿命 Ray 集群调度阻塞 | 需按具体宿主机逻辑核数重算小数 `num_cpus` 配额 |
 | Ascend NPU / ARM64 (`910b / 910c / arm64`) | 同上 Ray Data 调度器层机制 | `hypothesis` | 预计同样适用；高核数 ARM64 需额外核对 NUMA 亲和 | 尚未实测，跨平台迁移必须先抓 `StreamingExecutor` 日志验证 |
 
@@ -53,12 +54,19 @@ sources:
    - **解法**：在离线分片装箱阶段引入包含固定推理基数 + 时长 + 文件大小的物理代价模型（如 `5.0 + duration_s + 0.35 * MB`），主波占 `90%`（`main_fraction=0.90`），剩余 `10%` 拆成单调递减的细粒度尾块（`80 → 48` 条）并块内按时长降序排列；17,078 条 8 卡完工极差压至 **`1.58 s（0.86%）`**（15,763 条 2.3× 高码率集极差 `3.32 s / 1.56%`）。
 6. **Smith's Rule 多级质检门控前置重排（`Profiler实证`）**：
    - **原理**：在满足数学等价前提下，多道短路过滤门应按 `拒稿率 / 单条成本` 降序排列。将极轻量的抖动检测（`~3.5 ms/clip`, 拒稿 `4.08%`）提前至昂贵重模型（`~25.1 ms/clip`）之前，在 17,078 条批处理中直接跳过 `604` 条重模型推理与 `3,020` 次 CPU 聚类，并提前释放中间帧缓冲（峰值显存降 `1.0–1.5 GiB`，Allocator retries `60 → 0`）。
+7. **多档离线自动路由的真 UHD 边界校准（`单变量` + 零覆盖验证）**：
+   - **根因**：真实混合非 4K 数据中常混有少量方屏/4:3 源（`1440×1440`、`1920×1440`、`1920×1920`）。若自动分档仅按 `min(w, h) >= 1440` 判定 UHD，会令整批非 4K 混合波错误回退至保守布局并误开 `reclaim_idle_nvenc=True` 反复拆建常驻 NVENC 会话。
+   - **解法**：将真 UHD 判定收紧为 `min(w, h) >= 1440 and max(w, h) > 1920`（向量化扫描元数据表 `< 15 ms`），仅混入真 2K/4K 源时才启用保守回退与 NVENC 回收，混合非 4K 档自动激活专属非 4K 混合预设（498h 实测相对旧自动路由整体 `+22.0%`、稳态主体 `+29.6%`；3,000h 8 节点收尾偏斜仅 `9.0 s / 0.28%`）。
+8. **百节点级（375 节点）Head 临时 SQLite Checkpoint Journal 调优与有界并行校验（`单变量` 微基准实证）**：
+   - **根因**：百节点级高吞吐集群周期性 600 s 落盘时，Head 侧可重建临时盘 SQLite 日志在默认 rollback journal + `4 MiB` 缓存下随行数膨胀（`5.625M` 行 / `317.7 MB`）出现明显尾窗退化（窗口 1 `1.331 s` → 窗口 15 `2.647 s`，总 `29.58 s`）。
+   - **解法**：对可重建的本地临时 SQLite 日志开启 `PRAGMA journal_mode=WAL` + `PRAGMA synchronous=OFF` + `PRAGMA cache_size=-131072`（`128 MiB`，严格保留 `sqlite3.IntegrityError` 完整事务回滚语义），并将分区校验并行度提至 `64`（受 `scan_slots=16` 信号量限峰值 RSS）：15 窗尾窗降为 `1.198 s`（`2.21×`）、总耗时 `15.00 s`（`-49.3%`），750 分区 × 1,000 万 clips 校验+侧表仅 `25.36 s`（RSS `1.08 GiB`），并在 3,000h 5 轮 600 s 实跑中实现 Head 校验 `1.19–1.74 s`、落盘窗口 SM `91.95%–95.68%` 零掉坑。
 
 ## 何时别用与无收益场景（When NOT to use / No-Gain）
 
 ### 无明显收益场景（No-Gain）
 - **全新短寿命单次作业集群**：若每次作业均新建全新 Ray 集群且总任务数很少，GCS 历史记录为空，`/api/v0/tasks` 响应极快，关闭 `issue_detectors` 不会带来明显耗时缩减（但作为防御项仍无害）。
 - **逻辑 CPU 充裕的小规模单卡作业**：若所有常驻 Actor 申报的 `num_cpus` 总和远低于宿主机核心数（例如 `< 50%`），不存在 `ResourceBudget` 背压，改为小数 `num_cpus` 无加速收益。
+- **长视频档盲目放大单次 GPU 分片帧数（`basic_gpu_shard_frames 4096 → 8192`，`单变量` 实证）**：在 64 卡长视频 T3（`412.95 h`）实测中，将单分片帧数翻倍仅带来 `198.3 → 197.2 s`（`+0.55%` 噪声内），却破坏既有缓存/编译指纹触发 **`290.9 s` 冷重编**（总墙钟反慢 `250.9 → 488.1 s`），且峰值 VRAM 暴增 `+1.52 GiB`、`/dev/shm +6.8 GiB`，须保持默认 `4096`。关联实证：[64 卡全非 4K 零损视频管线消融](../../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md)。
 
 ### 负优化与副作用（Regression / Pitfalls）
 - **取消下游 GPU 阶段预取（`tasks_in_flight = 1`）导致严重排空长尾（`单变量` 回滚）**：在 2,000 源实测中将 VLM Actor `tasks_in_flight` 由 `2–3` 压低至 `1`，整批 Warm 反而回退 **`+44.2 s`**（`919.3 → 963.5 s`），下游队列积压由 `1,303` 暴涨至 `9,130` 条，批末形成 `65 s` 纯 VLM 排空尾。关联实证：[多步消融复盘](../../cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md)。
@@ -76,7 +84,7 @@ sources:
 - **Profiler / 日志证据**：Driver 日志不再出现 `Waiting for the response from .../api/v0/tasks` 或同步 36 s 告警；Ray Data 进度统计不再出现 `[backpressured:tasks(ResourceBudget)]`。
 
 ## 实证案例与关联条目
-- 关联硬件卡：[NVIDIA RTX 5090 硬件约束档案](../hardware/nvidia-5090.md)
+- 关联硬件卡：[NVIDIA RTX 5090 硬件约束档案](../hardware/nvidia-5090.md) · [Intel x86_64 Family 6 Model 173 档案](../hardware/cpu-x86-intel-f6m173.md)
 - 关联作业内槽位调度页：[CPU 视频质检的槽位调度、编码尾段与准入诊断](cpu-video-qc-slot-scheduling.md)（纯 CPU Ray Core 自定义槽位池与编码批次像素帧降序消排空）
 - L0 排查树：[数据管线饥饿排查决策树](../../playbooks/data-pipeline-triage.md)
-- 正向与回滚实证：[8×RTX 5090 视频转码与 2B 级 VLM 向量化管线多步消融复盘](../../cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md) · [8×RTX 5090 六模型纯 FP16/BF16 TRT 视觉质检三轮复盘](../../cases/2026-12-08-rtx5090-multi-model-video-qc-trt-pipeline.md)
+- 正向与回滚实证：[8×8 RTX 5090 全非 4K 离线视频质检重编码与 2B VLM 严格零损消融复盘](../../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md) · [8×RTX 5090 视频转码与 2B 级 VLM 向量化管线多步消融复盘](../../cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md) · [8×RTX 5090 六模型纯 FP16/BF16 TRT 视觉质检三轮复盘](../../cases/2026-12-08-rtx5090-multi-model-video-qc-trt-pipeline.md)

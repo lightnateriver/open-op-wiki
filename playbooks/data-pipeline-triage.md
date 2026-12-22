@@ -7,11 +7,12 @@ chip: any
 interconnect: [numa, pcie, any]
 bottleneck: [io-bound, cpu-bound, memory-cap, launch-bound, numa-remote, os-sched]
 status: seed
-updated: 2026-12-21
+updated: 2026-12-22
 tags: [playbook, triage, data-pipeline, dataloader]
 sources:
   - cases/2026-12-08-cpu-video-qc-pipeline-ablation.md
   - cases/2026-12-08-rtx5090-av-pipeline-ablation.md
+  - cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md
 ---
 
 # 数据管线饥饿排查决策树
@@ -43,6 +44,8 @@ sources:
 | **CPU 视频作业占槽低，或批尾很长** | 对照实际 CPU 秒、已就绪数量、估算及实时内存、最后批次启动时间 | 无就绪可能卡在原生 PTS 或依赖。就绪多、实际内存有余且账面见底，查内存准入。最后一批已发出则查排空 | **L2**：先分类空槽，再做一阶段的同机对照。 [CPU 视频调度](../wiki/data-pipeline/cpu-video-qc-slot-scheduling.md) |
 | **切细工作分片以均衡负载后，首段爬坡慢且块间 GPU 周期掉坑** | 核对工作分片大小 `chunk_size` 与算子内 `batch_size` 及首 2 秒 GPU 利用率曲线 | **`batch_size >= chunk_size` 静默令 `prefetch>=2` 退化为单批串行（`cpu-bound` / `launch-bound`）** | **L2**：保持 `chunk_size >= 2 × batch_size` 恢复后台预取重叠；详见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) |
 | **多算子图像管线重复 JPEG 解码打满 CPU、串行发布尾延迟高，或字节降序后长尾严重** | 对比最晚算子完工至发布落盘时间、重复解码次数及尾部未完分片分辨率/文字密度 | **串行发布尾延迟 / 重复解码与拷贝 / 按字节降序引发“队列倒置”（`cpu-bound` / `io-bound`）** | **L2/L3**：算子级进程内异步早发布；跨 venv `libjpeg` 抽样 SHA-256 逐位自检后统一 `/dev/shm` RGB 缓存 + GPU 256-LUT 卸载；OCR 按 `(-rows, avg_bytes)`、异构 ViT 按 `+bytes` 优先派发。见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) |
+| **共享内存 `/dev/shm` 帧缓存写盘极慢（`<1 GiB/s`）拖垮上游，或稳态 GPU SM 95%+ 但产速停滞** | 查写盘路径是否持有全局 `flock` 做同步 `posix_fallocate`/`tofile()`；核对静态批 CNN 有效帧占比与 `DEC/ENC` / 功耗 | **`/dev/shm` 全局互斥锁串行写盘（`io-bound`）** 或 **静态批假填充算力虚高 SM%（`compute`）** | **L2/L3**：严禁直接关缓存（实测致下游冷建解码暴涨 `+31.2%`），改 `<0.1 ms` 轻量租约 + 2 槽 Pinned Ring 异步写盘（`cache_write -97.3%`）；开启跨块 `batch=32` 零填充攒批（2k 单变量最慢节点 `-10.3%`，12k 联合 R4 降功耗 `-28W` 且净吞吐反增 `+8.93%`）。见 [混合视频解码与 DMA](../wiki/data-pipeline/video-decode-nvdec-hybrid-and-nonref-skip.md) 与 [64 卡全非 4K 零损视频管线消融](../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md) |
+| **混合非 4K 离线波自动分档后退回低速配置、NVENC 频繁重建，或中长视频 Encode 极闲而 Basic 堵塞** | 查是否因 `1440×1440 / 1920×1440` 方屏/4:3 触发了 `min>=1440` UHD 判定及 `reclaim_idle_nvenc=True`；核对各档 `ENC%` 与 `Basic` 排队 | **方屏误判 UHD 致误回退与 NVENC 反复回收 / 未按视频时长调整 Basic:Encode 车道比（`os-sched` / `compute`）** | **L2**：真 UHD 判定须为 `min(w,h)>=1440 and max(w,h)>1920`；按时长配车道（短视频 `5B+6E` / 中长视频 `6B+4E` / 混合非 4K `6B+5E`，`6B` 为 5090 饱和拐点）。见 [Ray Data 调度与背压治理](../wiki/data-pipeline/ray-data-scheduling-and-backpressure.md) 与 [混合视频解码与 DMA](../wiki/data-pipeline/video-decode-nvdec-hybrid-and-nonref-skip.md) |
 
 ## 2. 二分排查步骤
 
@@ -78,3 +81,4 @@ sources:
 - **用固定 CRF 的慢 preset 推断压缩率，或忽略消费卡 NVENC 整机并发上限**：x264 固定 `CRF 18` 下 `fast`/`medium` 反慢 `1.9×–2.4×` 且体积增加 `+4.4%–5.0%`；8×RTX 5090 默认消费卡驱动整机仅限 8 路 NVENC（开满 24 路需特定解锁），切硬编或不同轮次软硬对照必须按同轮同负载与实际视频包码率复核（详见 [视频重编码与码控选型](../wiki/data-pipeline/video-encode-codec-and-x264-pareto.md)）。
 - **调小分片不改 `batch_size`、按文件字节降序排异构视觉任务，或不验 ABI 就合共享解码缓存**：当 `chunk_size <= batch_size` 时 `prefetch>=2` 会静默失效；对 OCR 与原生分辨率 ViT 按字节降序会把高字密小图和异构小分辨率排在队尾放大长尾；跨 venv 合并 `/dev/shm` RGB 缓存前必须做真实样本 SHA-256 逐位校验，避免色度/解码库差异静默引入像素偏移（详见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md)）。
 - **只压 GPU 算子推理耗时，忽视多算子完工极差与后段串行发布尾延迟**：多算子常驻管线若等全部算子完工后再拉外部子进程串行合并、拷贝、建表与建索引，会在推理结束后暴露大段全卡空等尾延迟并让早完工算子白等关键路径；按总 GPU-s 做对称负载均衡压窄完工极差，并将发布初始化前移至 `t=0` 进程内、按算子完工即时异步建表，可显著削减暴露尾延迟（详见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md)）。
+- **只看 GPU SM% 高低判断瓶颈，或为省写盘直接关共享内存缓存 / 盲目放大分片帧数**：64 卡 5090 视频质检管线中，静态 `batch=32` CNN 未跨块攒批时约 `69%` 算力在跑重复填充帧，表观 SM 高达 `95.17%`（均功耗 `495.1 W`），开启攒批后功耗降 `-28.0 W` 至 `467.1 W` 而有效吞吐反升 `+8.93%`；因写盘慢而直接关 `/dev/shm` 缓存令下游 Encode 暴涨 `+31.2%`；长视频将 `shard_frames` 翻倍（`4096→8192`）仅 `+0.55%` 却毁编译指纹触发 `291 s` 冷重编（详见 [64 卡全非 4K 零损视频管线消融](../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md)）。

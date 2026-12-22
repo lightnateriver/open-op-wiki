@@ -24,8 +24,8 @@
 | [Ascend 910B 硬件约束档案](wiki/hardware/ascend-910b.md) | NPU | `910b` | HCCS / RoCE（910B3 实测 128 KB L0C 墙、UB 错位/`PIPE_V`、双池 OOM 与 `262K` 上限；910B1 1P1D HCCS 与 `TASK_QUEUE_ENABLE=2` 图捕获冲突） | `verified` |
 | [Ascend 910C 硬件约束档案](wiki/hardware/ascend-910c.md) | NPU | `910c` | `single-card` / HCCS / RoCE（Atlas A3 实测 `HCCL_OP_EXPANSION_MODE` 分界、`MC2=3+MB=4096` `early_eos` 根因与 `MB=2048`/`DECODE_ONLY_MC2=1` 修复、Hybrid `ITL P99` 物理硬底、SuperKernel 桶裁剪、GDN 16-slot 环、`W8A8_NZ` 分界、`WAIT% 3.35%`、`1P+1D` PD 与 CANN 9.2.1 局部 W8A8/频率观测） | `verified` |
 | [Ascend 950 硬件约束档案](wiki/hardware/ascend-950.md) | NPU | `950` | HCCS / RoCE | `seed` |
-| [NVIDIA RTX 5090 硬件约束档案](wiki/hardware/nvidia-5090.md) | GPU | `5090` | 单卡 / PCIe（无 NVLink，32GB，实测 `sm_120` 精度/NVDEC 拐点） | `verified` |
-| [Intel x86_64 Family 6 Model 173（264 vCPU Host）](wiki/hardware/cpu-x86-intel-f6m173.md) | CPU | `x86`, `intel-f6m173` | 单卡 / PCIe / 6 NUMA，区分可见 CPU 与 cgroup 配额 | `seed` |
+| [NVIDIA RTX 5090 硬件约束档案](wiki/hardware/nvidia-5090.md) | GPU | `5090` | 单卡 / PCIe（无 NVLink，32GB，实测 `sm_120` 精度、混合 vs 纯 NVDEC 分档拐点、H.264 Max-DPB 复用与 AV1 OBU 5 边界） | `verified` |
+| [Intel x86_64 Family 6 Model 173（264 vCPU Host）](wiki/hardware/cpu-x86-intel-f6m173.md) | CPU | `x86`, `intel-f6m173` | 单卡 / PCIe / 6 NUMA，区分可见 CPU、240/260 cgroup 配额与 KVM `numa_node=-1` 禁盲绑边界 | `seed` |
 | [Intel Xeon Platinum 8378C 容器 Worker 约束档案](wiki/hardware/cpu-x86-xeon-8378c.md) | CPU | `x86`, `xeon-8378c` | 单 Worker 60 vCPU / 110 GiB 容器实测，物理 NUMA 待测 | `seed` |
 | [Intel Iris Xe QSV 媒体路径](wiki/hardware/intel-iris-xe.md) | GPU | `iris-xe` | 核显单设备，Windows | `seed` |
 | [NVIDIA H100 硬件约束档案](wiki/hardware/nvidia-h100.md) | GPU | `h100` | NVLink 4.0 / PCIe / IB | `seed` |
@@ -53,7 +53,7 @@
 
 ### 数据管线优化（Data Pipeline · L2）
 - [CPU 视频质检的槽位调度、编码尾段与准入诊断](wiki/data-pipeline/cpu-video-qc-slot-scheduling.md) — `verified` · `chip: x86, xeon-8378c` · 同机批次排序缩短编码封装 7.47%，区分冷 PTS、内存预留和编码排空。
-- [Ray Data 多阶段流式管线调度、背压与周期冻结治理](wiki/data-pipeline/ray-data-scheduling-and-backpressure.md) — `verified` · `chip: 5090, x86` · 根除 40 s `IssueDetector` 冻结、小数 `num_cpus` 解锁 `ResourceBudget`、物理标定代价分片（8 卡极差 `1.58 s`）、Smith's Rule 门控前置与单分片直通（含 `tasks_in_flight=1` 及块间 `empty_cache()` 回滚反例）。
+- [Ray Data 多阶段流式管线调度、背压与周期冻结治理](wiki/data-pipeline/ray-data-scheduling-and-backpressure.md) — `verified` · `chip: 5090, x86, intel-f6m173` · 根除 40 s `IssueDetector` 冻结、小数 `num_cpus` 解锁 `ResourceBudget`、物理标定代价分片（8 卡极差 `1.58 s`）、Smith's Rule 门控前置、单分片直通、多档离线真 UHD 边界（`min>=1440 & max>1920`）与 375 节点 Head 临时 SQLite WAL（尾窗 `2.21×` / 总计 `-49.3%`）（含 `tasks_in_flight=1`、块间 `empty_cache()` 与 `8192` 分片冷重编回滚反例）。
 
 ---
 
@@ -65,11 +65,11 @@
 - [Ascend 融合算子的数值合同、真实消费者与异步生命周期边界](wiki/inference/npu-ascend-operator-numerics-and-async-contracts.md) — `verified` · `chip: 910b, 910c` · 量化舍入与真实消费者绑定、非默认流 Ready/Free/重写生命周期、图捕获分层验收与七节点单核反慢 `6.69%/9.91%` 反例。
 - [Ascend 910B 稠密 INT8-PV Attention、全形状泛化与 Ascend C 算子开发](wiki/inference/npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md) — `verified` · `chip: 910b` · 双模式 8b/7b INT8-PV + K-4096 尺度共享、任意尾块 `0..4095` 魔数掩码与 `<=262K` 全形状泛化、Ascend C UB 错位/`PIPE_V` 投毒单测法（含 128 KB `L0C` 交错 `+39.4%`、融合 QKV `-2.4%` 与非关键路径反例）。
 - [扩散模型packed通信对齐与分片输出](wiki/inference/diffusion-packed-communication-and-sharded-output.md) — `verified`限5090指定范围；910B迁移为`hypothesis` · 字节对齐同机A/B、局部预测后聚合、CTA/FP8小块归约无收益边界。
-- [Blackwell 精度路径选择、VLM 量化离群保护与无损 BF16 优化](wiki/inference/gpu-blackwell-precision-and-vlm-quant-tradeoffs.md) — `verified` · `chip: 5090` · `sm_120` BF16/FP16-acc16/FP8/MXFP8 算力实测、VLM 激活离群保护、无损 BF16 优化与 5090 扩散同精度边界。
+- [Blackwell 精度路径选择、VLM 量化离群保护与无损 BF16 优化](wiki/inference/gpu-blackwell-precision-and-vlm-quant-tradeoffs.md) — `verified` · `chip: 5090` · `sm_120` BF16/FP16-acc16/FP8/MXFP8 算力实测、VLM 激活离群保护、`batch=32` 消假填充降功耗反提速、纯 BF16 `whole_compile` 严苛余弦漂移分界（`100%→91.17% >=0.999`）与 5090 扩散同精度边界。
 - [多模型共驻 TensorRT 显存治理、精度护栏与选择性 CUDA Graph](wiki/inference/gpu-tensorrt-multi-model-vram-and-cuda-graph.md) — `verified` · `chip: 5090` · `USER_MANAGED` 共享工作区削峰（`-3.71 GiB/GPU`）、短/长窗分桶零回退、ViT 浅层 BF16 黑帧护栏、`aux_stream` 双流并发与选择性 CUDA Graph（含 `opt_level=5` + `MAX_B=16` 触发 Myelin `CUDA error 901` 回滚反例）。
 
 ### 数据管线优化（Data Pipeline · L3）
-- [混合视频解码（NVDEC/CPU）、异步 CUVID、H.265 跳帧与非阻塞 NVENC DMA](wiki/data-pipeline/video-decode-nvdec-hybrid-and-nonref-skip.md) — `verified` · `chip: 5090, x86, intel-f6m173, xeon-8378c, iris-xe` · 5090 NVDEC `K=8` 拐点与 89/100 源像素验收、CUVID 异步 4 槽环与 `40` 槽池、纯 PyAV 头探针、短轨迹单路锁 `1` 线程（`4×`）与预处理 `16` 路拐点、CPU 软解 VP9 窗口复用（`-17.4%` CPU 与 AV1/C++ 反例）及多槽 Pinned Ring。
+- [混合视频解码（NVDEC/CPU）、异步 CUVID、H.265 跳帧与非阻塞 NVENC DMA](wiki/data-pipeline/video-decode-nvdec-hybrid-and-nonref-skip.md) — `verified` · `chip: 5090, x86, intel-f6m173, xeon-8378c, iris-xe` · 5090 混合解码 `K=8` vs 零偏差纯 NVDEC 分档拐点（`5B+6E+K11 / 6B+4E+K12 / 6B+5E+K12`，`6B` 饱和墙）、H.264 Max-DPB 4 槽热复用与 Peer-Hot 亲和、去锁异步 `/dev/shm` Pinned Ring（`-97.3%`）、AV1 OBU 5/15 剥离、CUVID 异步 4 槽环与 `40` 槽池、纯 PyAV 头探针、短轨迹锁 `1` 线程（`4×`）与 CPU VP9 窗口复用。
 - [视频重编码的编码器、码控、软硬编边界与 x264 档位选择](wiki/data-pipeline/video-encode-codec-and-x264-pareto.md) — `verified` · `chip: 5090, x86, iris-xe, arm64` · CPU 软编 H.264 vs GPU NVENC 场景分界（8×5090 默认整机 8 路 / 解锁 24 路）、严守分母与归因的 x264 CRF 扫描（离线 `veryfast/CRF20` `-23.7%` vs ARM64 在线生成 4 槽 Pinned Ring + `ultrafast/CRF18` `slot_wait 78 µs`）、隐式色彩范围转换回滚与 QSV 跨平台反例。
 
 ---

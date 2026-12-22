@@ -7,7 +7,7 @@ chip: any
 interconnect: any
 bottleneck: [compute, memory-bw, launch-bound, comm, memory-cap, cpu-bound, numa-remote, os-sched]
 status: seed
-updated: 2026-12-21
+updated: 2026-12-22
 tags: [playbook, triage, inference, llm-serving, ascend, npu]
 sources:
   - cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md
@@ -24,6 +24,7 @@ sources:
   - cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md
   - cases/2026-12-11-ascend-operator-fusion-numerics-and-consumer-ablation.md
   - cases/2026-12-11-ascend-910b1-1p1d-decode-baseline-ablation.md
+  - cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md
 ---
 
 # 推理延迟与吞吐排查决策树
@@ -82,6 +83,7 @@ GPU 用 Nsight Systems（`nsys`），昇腾 NPU 用 `msprof` / `torch_npu.profil
 - **把 `recipes.vllm.ai` 上游 GPU 配方直接当昇腾 910C 最优值**：NVIDIA/AMD 配方常用的 `MTP=2/3 + index_share_for_mtp_iteration=true` 与 `MB=8192` 迁到 910C Hybrid `C=16` 会导致 `pos2 < 20%` 与 ITL P99 `+56%`，`2–25 MB` 小矩阵 `W8A8_NZ` 亦比 BF16 ND 慢 `1.12x–3.00x`，必须走目标卡同口径消融（见 [vLLM Recipes 跨硬件校准](../wiki/inference/vllm-recipes-api-and-cross-hardware-verification.md)）。
 - **在深层 ViT 上用 `B<=8` Python eager 替代 `B=1` CUDA Graph，或把 `100%` GPU-Util + 低功耗当真算力满载**：深层 ViT 下 Python eager 逐层下发开销常显著高于 `B=1` CUDA Graph 权重读开销；且大卡跑小批串行核同样会报 `100%` GPU-Util 却远未打满 SM 与功耗，必须结合功耗与 SM 占用率一起判读（详见 [多形状 ViT 图捕获与 GPU 聚类](../wiki/inference/gpu-dynamic-shape-cuda-graph-and-sdpa-jit.md)）。
 - **不先测未修改基线自跑底噪，就把 FP16 合批或离散聚类阈值跳变误诊为算子错误**：含硬阈值离散分支（如 UPGMA 距离阈值层次聚类）的 FP16/BF16 管线，未修改基线自身连跑两轮即可在紧贴阈值的个别样本上产生离散跳变；精度审计必先标定未修改基线 `r1 vs r2` 底噪，再并列核查有符号均值（偏置检验）、按合批/非合批分辨率分层、多业务阈值翻转率及优化版自身 `r1 vs r2` 复跑稳定性（详见 [多形状 ViT 图捕获与 GPU 聚类](../wiki/inference/gpu-dynamic-shape-cuda-graph-and-sdpa-jit.md)）。
+- **误将纯 BF16 整网 `whole_compile=True` 当成零漂移，或凭 `SM 95%+` 高功耗误判算力已有效打满**：RTX 5090 2B VLM 实证即使零量化，TorchInductor 跨层 BF16 融合改变累加顺序也会使 2048 维余弦 `cos >= 0.999` 达标率从 `100.00%` 跌至 `91.17%`（`cos_min=0.9916`，宽松 `>=0.990` 门禁可通过、严苛零漂移门禁须关闭 `whole_compile`）；同机静态 `batch=32` CNN 重复假填充可制造 `95.17%` 虚高 SM 与 `495.1 W` 功耗，跨块攒批消假填充后单卡均功耗反降 `-28.0 W` 而有效吞吐反增 `+8.93%`（详见 [Blackwell 精度与无损 BF16 优化](../wiki/inference/gpu-blackwell-precision-and-vlm-quant-tradeoffs.md) 与 [64 卡全非 4K 零损视频管线消融](../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md)）。
 
 ## 4. 扩散音视频分支：先判条件、DiT、解码和交付边界
 

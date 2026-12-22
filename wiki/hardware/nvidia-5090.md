@@ -6,7 +6,7 @@ accelerator: gpu
 chip: 5090
 interconnect: [single-card, pcie]
 status: verified
-updated: 2026-12-08
+updated: 2026-12-22
 tags: [hardware-profile, nvidia, gpu, 5090, blackwell, sm_120, nvdec, nvenc]
 sources:
   - cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md
@@ -15,6 +15,7 @@ sources:
   - cases/2026-12-08-rtx5090-multi-model-video-qc-trt-pipeline.md
   - cases/2026-12-08-rtx5090-video-codec-h264-h265-soft-vs-nvenc-ablation.md
   - cases/2026-12-08-rtx5090-av-pipeline-ablation.md
+  - cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md
 ---
 
 # NVIDIA RTX 5090 硬件约束档案
@@ -35,7 +36,7 @@ sources:
 | `BlockWise1x32 MXFP8`（Triton 单遍量化+`SWIZZLE_32_4_4`+`E8M0` `scaled_mm`） | `0.671 ms` | `583.7 TFLOPS` | **`2.64×`** | Blackwell 原生微缩放 FP8 路径，零 Dynamo 图中断，但需保护离群层 |
 
 - **消费卡常见陷阱**：不是硬件不支持低精度，而是特定框架版本对 `sm_120` 存在 SM90 专属 kernel 报错、默认回退至低速累加路径，或在多阶段均衡管线中算子提速被其他硬件引擎（NVDEC/NVENC/CPU）掩盖。此外，纯 FP16 TensorRT 视觉 ViT（如 V-JEPA2）在全黑/过曝极端帧下会出现浅层残差溢出 `NaN`，需将首两块（Block 0/1）锁定 BF16 护栏。详见 [Blackwell 精度与 VLM 量化权衡](../inference/gpu-blackwell-precision-and-vlm-quant-tradeoffs.md) 与 [多模型 TRT 显存与图捕获](../inference/gpu-tensorrt-multi-model-vram-and-cuda-graph.md)。
-- **实测持续供电天花板（`575 W` TDP）**：实机 `nvidia-smi` 功耗上限 `575.0 W`；8 卡多模型纯 FP16/BF16 TensorRT 满载管线（稳态 SM `91.5%`、峰值 `95.3%`）下，单卡稳态均功耗可达 **`543.1 W`（`94.5%` 供电上限）**，单机算力与供电空间基本触顶，继续提量应转向横向加机。
+- **实测持续供电天花板（`575 W` TDP）与“虚高 SM 假填充”辨伪**：实机 `nvidia-smi` 功耗上限 `575.0 W`；8 卡多模型纯 FP16/BF16 TensorRT 满载管线（稳态 SM `91.5%`、峰值 `95.3%`）下，单卡稳态均功耗可达 **`543.1 W`（`94.5%` 供电上限）**，单机算力与供电空间基本触顶，继续提量应转向横向加机。另在 64 卡纯 BF16 离线视频管线实测中，消除静态 `batch=32` CNN 的 ~69% 重复填充算力（2k 单变量最慢节点 `-10.3%`；12k 叠加 `K=11`/聚批窗口的联合改动相对前轮）后，单卡稳态均功耗反降 **`-28.0 W`（`495.1 → 467.1 W`）**、SM 从 `95.17% → 93.52%`，而有效吞吐反增 **`+8.93%`**，提示高 SM/高功耗必须结合有用引擎与真实产速联合判读。
 
 ## 2. 显存容量与多进程显存分配特征
 - **核心矛盾：GDDR7 带宽高，但单卡物理显存仅 32 GB（`nvidia-smi` 总量 `32,607 MiB`，扣除 CUDA 上下文后净可用约 `31.36 GiB`），极易先撞容量墙**。在严格生产红线（如 `≤ 29 GiB`）下，多进程共卡部署需预留缓冲以防瞬时碎片 OOM。
@@ -48,8 +49,13 @@ sources:
 ## 3. 媒体引擎物理规格与并发墙（NVDEC / NVENC 实测）
 - **物理引擎规格**：单卡 RTX 5090 配备 **2 个物理 NVDEC 引擎、3 个物理 NVENC 引擎**（8 卡机物理总计 16 NVDEC / 24 NVENC）。
 - **NVDEC 像素验收**：100 个源中 89 个可与同机 CPU 参考按 PTS 配对，88,352 帧像素一致。其余参考有损坏 NAL，单列后复核。[解码初筛](../../cases/2026-12-08-rtx5090-video-codec-h264-h265-soft-vs-nvenc-ablation.md)
-- **NVDEC 并发拐点 `K=8`**：进程级扩展探针（`K=1..10`）与全量 8 卡对照实验证实：每卡并发 NVDEC 会话数在 **`K=8`** 达到吞吐拐点；强行推高至 `K=10` 会引发驱动/CUDA 上下文争用（实测 `session_nvdec` 恶化 `+46–60%`、`encoder_startup` 恶化 `+70–90%`、并行解码任务退化 `+10–16%`）。
-- **NVDEC 过载突破方法**：保持每卡 NVDEC 并发额度 `≤ 8`，在同机已解锁多路 NVENC（如 6 路 NVENC/卡）时，对低分辨率溢出流（`≤ 1080p`）采用机会式 CPU 软解分流，并将 NVDEC 保留给 2K–4K / 高码率流；解码一结束立即归还槽位，勿在后续封装阶段占坑。详见 [混合视频解码与非阻塞 NVENC DMA](../data-pipeline/video-decode-nvdec-hybrid-and-nonref-skip.md)。
+- **NVDEC 并发拐点场景分界（条件 A 混合软硬解 `K=8` vs 条件 B 严格零偏差纯 NVDEC 分档拐点）**：
+  - **条件 A（允许 `≤1080p` 混合 CPU 软解分流，`4B+4..6E`）**：进程级扩展探针（`K=1..10`）与全量 8 卡对照实验证实每卡并发 NVDEC 会话数在 **`K=8`** 达到吞吐拐点；强行推高至 `K=10` 会引发驱动/CUDA 上下文争用（实测 `session_nvdec` 恶化 `+46–60%`、`encoder_startup` 恶化 `+70–90%`、并行解码任务退化 `+10–16%`）。
+  - **条件 B（严格零成片偏差、禁止 CPU 软解，多阶段纯 NVDEC 共卡）**：64 卡多档消融证实，在 `4B+8E`（12 路纯 NVDEC）下硬套 `K=8` 会引入 **`6,894.8 s` 信号量空等**并拖慢热复用快车道（`SHORT_HIT 0.40→0.95 s`，活期 `108.7→110.5 s`）；而盲扩至 `6B+6E+K=12` 在 2k 即顶至 `28.00 GiB` 显存且双阶段退化（最慢节点 `92.7→97.3 s`）。按负载特征分档配比达帕累托最优：**短视频 Encode-heavy（`≤10m`）选 `5B(2.0G)+6E+K=11`**（12k/3,000h VRAM `27.16–27.73 GiB`、DEC `74.3–75.0%`）；**中长视频 Basic-heavy（`10–30m / >30m`）选 `6B(1.75G)+4E+K=12`**（T2 较 `5B+6E` 再快 `+4.5%` 且 VRAM `-0.28 GiB`；`6B` 为 NVDEC/RAM 饱和拐点，扩至 `7B+3E+K=13` 总墙钟反慢 `+2.0%` 且每节点 RAM `+34.0 GiB`）；**混合非 4K 选 `6B(1.75G)+5E+K=12`**（3,000h 5 轮落盘峰值 `28.58 GiB < 28.75 GiB`）。
+- **`PyNvVideoCodec 2.2.3` 跨视频复用 H.264 DPB 锁与 AV1 元数据崩溃边界（实测确认）**：
+  - 跨视频复用同一 `PyNvVideoCodec` 解码器槽时，若首条为 `Baseline (bf=0)` H.264，驱动会锁定低 DPB 深度且后续不扩容，导致同分辨率 `High (bf=4)` B-pyramid 流静默花屏/错帧；新建 H.264 可复用槽时先送 1 帧 Max-DPB（`refs=16, bf=4`, `surfaces=16`）预置包排空，配合 4 槽 `≤295 MiB` LRU、归还前 `cuStreamSynchronize` 与重试禁缓存，在百万级成片核对中达 `0` 花屏、`0` 重试与 100% 比特精确。
+  - `PyNvVideoCodec 2.2.3` 直传原始 AV1 packet 给 `libnvcuvid` 时，遇非标准 `OBU_METADATA (type 5, metadata_type=6)` 会在 `pkt=0` 当场 `SIGSEGV (rc=-11)`；入解码器前剥离 `OBU_METADATA (5)` 与 `OBU_PADDING (15)` 即可零回退根治（42,389 帧像素 `max_abs_diff = 0`，较 `libdav1d` 快 `2.03×–4.03×`）。
+- **NVDEC 过载突破方法（按条件 A/B 分流）**：**条件 A（允许 `≤ 1080p` 混合 CPU 软解）**保持每卡 NVDEC 并发额度 `≤ 8`，在同机已解锁多路 NVENC（如 6 路 NVENC/卡）时，对低分辨率溢出流采用机会式 CPU 软解分流，并将 NVDEC 保留给 2K–4K / 高码率流；**条件 B（严格零成片偏差、严禁 CPU 软解）**改用 `PyNvVideoCodec` 同几何 4 槽 `≤295 MiB` LRU 热复用（含 H.264 Max-DPB priming）配合按时长分档车道（短视频 `5B+6E+K11` / 中长视频 `6B+4E+K12` / 混合非 4K `6B+5E+K12`）。无论条件 A/B，解码一结束均须立即归还槽位，勿在后续封装阶段占坑。详见 [混合视频解码与非阻塞 NVENC DMA](../data-pipeline/video-decode-nvdec-hybrid-and-nonref-skip.md)。
 - **CUVID 软件上下文缓存池 vs 物理引擎（实测确认）**：单卡物理 NVDEC 仅 2 引擎，但软件层缓存的 `CUvideodecoder` 上下文池（按分辨率×编码×位深分桶）在混合分辨率数据集下需高于 `24` 槽（扩至 **`40` 槽**可将反复销毁重配耗时由 `28.89 → 8.84 s`，`-69.4%`）；池内空闲上下文仅静默待命，不争抢硬件，真正活跃并发由解码线程数（如 `7` 线程/卡）控制。配合同流异步 4 槽 unmap 环消除每帧 sync，可将解码线程 CPU 总耗降 **`-45.9%`**。
 - **NVENC 消费卡整机并发限制与软硬编选型边界（实测确认）**：
   - **区分物理引擎、驱动会话上限与实验并发**：尽管 8×RTX 5090 物理具备 24 个 NVENC 引擎，但消费级默认驱动存在**整机级并发会话限制——8 卡默认同时只能开 8 路 NVENC**；若要在 8 卡上拉满 24 路物理引擎乃至 6 路/卡高并发，必须采用特定方式/环境配置解除限制。另一次四路编码对照中设置的 2 路 NVENC 仅代表该实验脚本的并发参数，非驱动物理上限。
@@ -69,7 +75,7 @@ sources:
 
 ## 6. 关联实证案例与技术页
 - 常驻语音实验及 Host 环境见 [启动检查和批次稳定性](../inference/resident-decoding-and-batch-stability.md) 与 [受测 Intel x86_64 平台](cpu-x86-intel-f6m173.md)。
-- 正向多步消融案例：[8×RTX 5090 视频转码与多模态向量化管线多步消融复盘](../../cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md) · [8×RTX 5090 六模型纯 FP16/BF16 TRT 视觉质检管线三轮复盘](../../cases/2026-12-08-rtx5090-multi-model-video-qc-trt-pipeline.md) · [多模态扩散推理的并行、显存、通信与流式解码多步复盘](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)
+- 正向多步消融案例：[8×8 RTX 5090 全非 4K 离线视频质检重编码与 2B VLM 零损消融复盘](../../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md) · [8×RTX 5090 视频转码与多模态向量化管线多步消融复盘](../../cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md) · [8×RTX 5090 六模型纯 FP16/BF16 TRT 视觉质检管线三轮复盘](../../cases/2026-12-08-rtx5090-multi-model-video-qc-trt-pipeline.md) · [多模态扩散推理的并行、显存、通信与流式解码多步复盘](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)
 - 无收益与选型边界案例：[均衡管线 VLM 量化无收益复盘](../../cases/2026-12-08-rtx5090-vlm-quant-balanced-pipeline-no-gain.md) · [H.264/H.265 软硬编与 x264 Preset/CRF 帕累托消融复盘](../../cases/2026-12-08-rtx5090-video-codec-h264-h265-soft-vs-nvenc-ablation.md)
 - 关联技术页：[Blackwell 精度与 VLM 量化权衡](../inference/gpu-blackwell-precision-and-vlm-quant-tradeoffs.md) · [多模型 TRT 显存与选择性 CUDA Graph](../inference/gpu-tensorrt-multi-model-vram-and-cuda-graph.md) · [扩散 packed 通信与分片输出](../inference/diffusion-packed-communication-and-sharded-output.md) · [扩散容量与测量](../inference/diffusion-capacity-and-measurement.md) · [混合视频解码与非阻塞 NVENC DMA](../data-pipeline/video-decode-nvdec-hybrid-and-nonref-skip.md) · [视频重编码格式与 x264 帕累托选型](../data-pipeline/video-encode-codec-and-x264-pareto.md) · [Ray Data 调度与背压治理](../data-pipeline/ray-data-scheduling-and-backpressure.md)
 - 检索命令：`python scripts/query_kb.py --chip 5090` / `python scripts/query_kb.py --chip 5090 --outcome no-gain`

@@ -9,13 +9,14 @@ hardware: "Linux 来宾可见 Intel x86_64 CPUID Family 6 Model 173（06_AD）�
 stack: "Linux / cgroup v1 / lscpu / FFmpeg 7.0.2 (libx264/libx265) / Ray Data / PyTorch / vLLM"
 os_env: "Linux x86_64，受测托管 worker 根 cgroup v1 配额 240 CPU、1 TiB；裸机根控制器对应硬上限未读到；具体物理 SKU 与内核页参数需按机核对"
 status: seed
-updated: 2026-12-08
+updated: 2026-12-22
 tags: [hardware-profile, cpu, x86, intel-f6m173, cpu-quota, numa, video-encode]
 sources:
   - cases/2026-12-08-rtx5090-av-pipeline-ablation.md
   - cases/2026-12-08-rtx5090-video-codec-h264-h265-soft-vs-nvenc-ablation.md
   - cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md
   - cases/2026-12-08-rtx5090-multi-model-video-qc-trt-pipeline.md
+  - cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md
 ---
 
 # Intel x86_64 Family 6 Model 173（264 vCPU Host）平台约束档案
@@ -38,7 +39,8 @@ sources:
 - 离线编码/解码时，冻结参考 YUV 读盘与 MP4 写出占显著墙钟时间；内存带宽、跨 NUMA 代价与本地盘 IOPS 待单独标定。
 
 ## 3. 互联拓扑与 GPU 扩展
-- 单机八卡实验采用 PCIe 数据并行（DP）。GPU 到 6 个 NUMA 域的精确映射、PCIe 代际/宽度及跨机链路性能需现场用 `nvidia-smi topo -m` + `numactl --hardware` 确认；可见逻辑 CPU 数相同不代表运行配额和实际喂料吞吐相同。
+- 单机八卡实验采用 PCIe 数据并行（DP）。GPU 到 6 个 NUMA 域的精确映射、PCIe 代际/宽度及跨机链路性能需现场用 `nvidia-smi topo -m` + `numactl --hardware` 确认；可见逻辑 CPU 数相同不代表运行配额和实际喂料吞吐相同（部分容器环境配额为 `240` 核 / `1 TiB`，另有机型配额 `260` 核 / `1.4 TiB`）。
+- **KVM 虚拟 PCI 桥隐藏 NUMA 实测边界**：在部分 KVM 虚拟化 8×5090 容器节点上，`nvidia-smi topo -m` 与 sysfs 实测 8 张 GPU 全部暴露于同一虚拟 PCI 桥（如 `0000:05:01..08.0`、`PIX`、`numa_node=-1`、`CPU Affinity=0-263`），导致基于 sysfs 的自动绑核逻辑静默返回空映射；**未先经双向 H2D 带宽探针证实物理 GPU↔Socket 对应关系前，严禁按 GPU 序号静态盲绑 Socket 0/1**，否则反而可能引入 100% 跨 Socket 访存劣化。
 
 ## 4. 执行模型与 Host 耦合
 - **解码线程乘数控制**：FFmpeg / OpenCV 解码器在每条轨迹内部可能默认启多线程，高并发短轨迹场景必须把单路解码线程锁至 `1`（实测 `16→1` 提速 `~4×`），同时监控进程并发 × 线程数。
@@ -50,6 +52,6 @@ sources:
 - 拆分实际 CPU 秒数（GNU `time` 用户态+内核态）、最长分区墙钟、对象存储暂存、模型服务耗时与重试等待。
 
 ## 6. 关联实证案例与技术页
-- 实证案例：[八卡音视频后处理消融](../../cases/2026-12-08-rtx5090-av-pipeline-ablation.md) · [视频编解码与 x264 消融](../../cases/2026-12-08-rtx5090-video-codec-h264-h265-soft-vs-nvenc-ablation.md) · [视频转码与 2B VLM 消融](../../cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md) · [六模型 TRT 质检消融](../../cases/2026-12-08-rtx5090-multi-model-video-qc-trt-pipeline.md)
+- 实证案例：[8×8 RTX 5090 全非 4K 离线视频质检重编码与 2B VLM 零损消融](../../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md) · [八卡音视频后处理消融](../../cases/2026-12-08-rtx5090-av-pipeline-ablation.md) · [视频编解码与 x264 消融](../../cases/2026-12-08-rtx5090-video-codec-h264-h265-soft-vs-nvenc-ablation.md) · [视频转码与 2B VLM 消融](../../cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md) · [六模型 TRT 质检消融](../../cases/2026-12-08-rtx5090-multi-model-video-qc-trt-pipeline.md)
 - 关联技术页：[Linux 本地运行时与原生 CPU 准备](../system/os-local-runtime-and-native-preprocessing.md) · [视频重编码与码控选型](../data-pipeline/video-encode-codec-and-x264-pareto.md) · [Host CPU/内存/NUMA/OS 排查树](../../playbooks/host-os-triage.md)
 - 检索命令：`python scripts/query_kb.py --chip x86` / `python scripts/query_kb.py --chip intel-f6m173`
