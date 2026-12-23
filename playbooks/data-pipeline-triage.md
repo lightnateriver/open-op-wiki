@@ -7,12 +7,13 @@ chip: any
 interconnect: [numa, pcie, any]
 bottleneck: [io-bound, cpu-bound, memory-cap, launch-bound, numa-remote, os-sched]
 status: seed
-updated: 2026-12-22
+updated: 2026-12-23
 tags: [playbook, triage, data-pipeline, dataloader]
 sources:
   - cases/2026-12-08-cpu-video-qc-pipeline-ablation.md
   - cases/2026-12-08-rtx5090-av-pipeline-ablation.md
   - cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md
+  - cases/2026-12-23-datalake-3000gpu-ray-controlplane-and-backpressure.md
 ---
 
 # 数据管线饥饿排查决策树
@@ -46,6 +47,8 @@ sources:
 | **多算子图像管线重复 JPEG 解码打满 CPU、串行发布尾延迟高，或字节降序后长尾严重** | 对比最晚算子完工至发布落盘时间、重复解码次数及尾部未完分片分辨率/文字密度 | **串行发布尾延迟 / 重复解码与拷贝 / 按字节降序引发“队列倒置”（`cpu-bound` / `io-bound`）** | **L2/L3**：算子级进程内异步早发布；跨 venv `libjpeg` 抽样 SHA-256 逐位自检后统一 `/dev/shm` RGB 缓存 + GPU 256-LUT 卸载；OCR 按 `(-rows, avg_bytes)`、异构 ViT 按 `+bytes` 优先派发。见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) |
 | **共享内存 `/dev/shm` 帧缓存写盘极慢（`<1 GiB/s`）拖垮上游，或稳态 GPU SM 95%+ 但产速停滞** | 查写盘路径是否持有全局 `flock` 做同步 `posix_fallocate`/`tofile()`；核对静态批 CNN 有效帧占比与 `DEC/ENC` / 功耗 | **`/dev/shm` 全局互斥锁串行写盘（`io-bound`）** 或 **静态批假填充算力虚高 SM%（`compute`）** | **L2/L3**：严禁直接关缓存（实测致下游冷建解码暴涨 `+31.2%`），改 `<0.1 ms` 轻量租约 + 2 槽 Pinned Ring 异步写盘（`cache_write -97.3%`）；开启跨块 `batch=32` 零填充攒批（2k 单变量最慢节点 `-10.3%`，12k 联合 R4 降功耗 `-28W` 且净吞吐反增 `+8.93%`）。见 [混合视频解码与 DMA](../wiki/data-pipeline/video-decode-nvdec-hybrid-and-nonref-skip.md) 与 [64 卡全非 4K 零损视频管线消融](../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md) |
 | **混合非 4K 离线波自动分档后退回低速配置、NVENC 频繁重建，或中长视频 Encode 极闲而 Basic 堵塞** | 查是否因 `1440×1440 / 1920×1440` 方屏/4:3 触发了 `min>=1440` UHD 判定及 `reclaim_idle_nvenc=True`；核对各档 `ENC%` 与 `Basic` 排队 | **方屏误判 UHD 致误回退与 NVENC 反复回收 / 未按视频时长调整 Basic:Encode 车道比（`os-sched` / `compute`）** | **L2**：真 UHD 判定须为 `min(w,h)>=1440 and max(w,h)>1920`；按时长配车道（短视频 `5B+6E` / 中长视频 `6B+4E` / 混合非 4K `6B+5E`，`6B` 为 5090 饱和拐点）。见 [Ray Data 调度与背压治理](../wiki/data-pipeline/ray-data-scheduling-and-backpressure.md) 与 [混合视频解码与 DMA](../wiki/data-pipeline/video-decode-nvdec-hybrid-and-nonref-skip.md) |
+| **百节点/千卡级离线集群跑着跑着 GPU 利用率断崖掉至 0%（持续数分钟至 40 分钟）** | 查 Head GCS/FD 与对象存储 429/503 重试、Checkpoint 预检扫表与热重启 SQLite 查重耗时、单节点 `SIGSEGV` 频率熔断日志及 `.drain.lock` 持锁状态 | **百节点控制面/对象存储限流风暴、亿级表预检与共享盘 SQLite 查重阻塞、或单坏片多 shard 误触发整机熔断（`os-sched` / `io-bound`）** | **L1/L2**：百节点级切 `1-Ray-Actor-per-Node + local-mp` 与预冻结内存队列；落跨进程分桶对象存储 AIMD + 仅字节压力 `.drain.lock`；启用增量 Fragment-Delta + L3 Bloom（`19.65×`）+ 单遍顺序扫描 `remaining()`（`1.36 s`）+ `self_fragments` 跳过；按 `source_id` 去重崩溃熔断。见 [千卡 DataLake 控制面治理](../wiki/data-pipeline/distributed-datalake-controlplane-and-io-governance.md) |
+| **线上监控看板稳态 GPU% 高达 85%–95%，但同数据集基准或切波次后骤降至 50%–60%** | 核对目标波次单源平均出片数（`clips/源`）、下游队列排队深度、静态批假填充占比及 24h 全周期含重启空窗均值 | **高切片密度掩盖上游喂料慢 + 静态批假填充虚高 SM% + 瞬时峰值忽略重启停机空窗（`compute` / `io-bound`）** | **L1/L4**：严禁跨不同出片密度波次直接比较看板瞬时 GPU%；必须以冻结同数据集的有效产速（`h/d/n`、`clips/min/n`）与 24h 全周期均值联合验收。见 [千卡 DataLake 控制面治理复盘](../cases/2026-12-23-datalake-3000gpu-ray-controlplane-and-backpressure.md) |
 
 ## 2. 二分排查步骤
 
@@ -82,3 +85,5 @@ sources:
 - **调小分片不改 `batch_size`、按文件字节降序排异构视觉任务，或不验 ABI 就合共享解码缓存**：当 `chunk_size <= batch_size` 时 `prefetch>=2` 会静默失效；对 OCR 与原生分辨率 ViT 按字节降序会把高字密小图和异构小分辨率排在队尾放大长尾；跨 venv 合并 `/dev/shm` RGB 缓存前必须做真实样本 SHA-256 逐位校验，避免色度/解码库差异静默引入像素偏移（详见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md)）。
 - **只压 GPU 算子推理耗时，忽视多算子完工极差与后段串行发布尾延迟**：多算子常驻管线若等全部算子完工后再拉外部子进程串行合并、拷贝、建表与建索引，会在推理结束后暴露大段全卡空等尾延迟并让早完工算子白等关键路径；按总 GPU-s 做对称负载均衡压窄完工极差，并将发布初始化前移至 `t=0` 进程内、按算子完工即时异步建表，可显著削减暴露尾延迟（详见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md)）。
 - **只看 GPU SM% 高低判断瓶颈，或为省写盘直接关共享内存缓存 / 盲目放大分片帧数**：64 卡 5090 视频质检管线中，静态 `batch=32` CNN 未跨块攒批时约 `69%` 算力在跑重复填充帧，表观 SM 高达 `95.17%`（均功耗 `495.1 W`），开启攒批后功耗降 `-28.0 W` 至 `467.1 W` 而有效吞吐反升 `+8.93%`；因写盘慢而直接关 `/dev/shm` 缓存令下游 Encode 暴涨 `+31.2%`；长视频将 `shard_frames` 翻倍（`4096→8192`）仅 `+0.55%` 却毁编译指纹触发 `291 s` 冷重编（详见 [64 卡全非 4K 零损视频管线消融](../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md)）。
+- **拿高切片密度波次的看板瞬时 GPU% 当全集群真实效率，或误将控制面崩溃隔离当成算力优化**：同一 125 节点集群相同预设下，高切片密度波次（`104.5 clips/源`）看板稳态 `86.4%` 但有效产速仅 `3,296 clips/m/n`，切回低切片密度波次（`21.3 clips/源`）立刻跌至 `54.3%`，且 24h 全周期含重启空窗仅 `58.8%`；此外，仅做控制面崩溃隔离而不治解码坏包根因，同卷 8 节点实测吞吐与原版持平（`+0.14%`），两者正交互补、不可互相替代（详见 [千卡 DataLake 控制面治理](../wiki/data-pipeline/distributed-datalake-controlplane-and-io-governance.md) 与 [复盘案例](../cases/2026-12-23-datalake-3000gpu-ray-controlplane-and-backpressure.md)）。
+- **百节点集群把“槽位满等待”误作“字节压力”授予 `.drain.lock`，或按原始崩溃事件次数触发节点熔断**：无字节压力时抢 `.drain.lock` 会锁死全机下载；单条多 shard 毒视频在 8 卡同时 `SIGSEGV` 按原始次数计数会 1 秒打穿 `role_cap` 误杀整机，须分别严格门控为真实字节超限与按 `source_id` 去重计数（详见 [千卡 DataLake 控制面治理](../wiki/data-pipeline/distributed-datalake-controlplane-and-io-governance.md)）。

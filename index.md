@@ -39,7 +39,7 @@
 - _（待沉淀：PD 分离、TP/PP/EP 并行策略与多硬件通信墙、前缀缓存架构等）_
 
 ### 数据管线优化（Data Pipeline · L1）
-- _（待沉淀：WebDataset/Parquet 分片布局、离线预处理 vs 在线增强边界、流式加载架构等）_
+- [千卡级 DataLake 分布式管线控制面、对象存储限流与防掉零架构治理](wiki/data-pipeline/distributed-datalake-controlplane-and-io-governance.md) — `verified`（单变量/Profiler 子项实证；联合架构见 L4） · `chip: 5090, x86, intel-f6m173` · 百节点级 `1-Ray-Actor-per-Node + local-mp` 解耦（195 节点负载消 GCS 风暴 `3.29×`、加固热态 `+31.6%`）、`FrozenSourceQueue` + 16B UUID（Head RAM `-7.2×` / 排序 `6.7×` / 1M 冻结 `11.59×`，`208.6→18.0 s`）、`stratified_lpt(16×drain)` + 多桶编织、跨进程分桶对象存储 AIMD + 仅字节压力 `.drain.lock` + 独立下载死线、四级背压 + 进度感知 Watchdog、增量+L3 Bloom（`19.65×`）+单遍 `remaining()`（`1.358 s` 消 `20–25 min` 掉零）+ `self_fragments` 证明，及按 `source_id` 去重崩溃隔离（含 6 项回滚/故障与“表观 GPU% vs 同卷有效产速”边界）。
 
 ---
 
@@ -54,7 +54,7 @@
 
 ### 数据管线优化（Data Pipeline · L2）
 - [CPU 视频质检的槽位调度、编码尾段与准入诊断](wiki/data-pipeline/cpu-video-qc-slot-scheduling.md) — `verified` · `chip: x86, xeon-8378c` · 同机批次排序缩短编码封装 7.47%，区分冷 PTS、内存预留和编码排空。
-- [Ray Data 多阶段流式管线调度、背压与周期冻结治理](wiki/data-pipeline/ray-data-scheduling-and-backpressure.md) — `verified` · `chip: 5090, x86, intel-f6m173` · 根除 40 s `IssueDetector` 冻结、小数 `num_cpus` 解锁 `ResourceBudget`、物理标定代价分片（8 卡极差 `1.58 s`）、Smith's Rule 门控前置、单分片直通、多档离线真 UHD 边界（`min>=1440 & max>1920`）与 375 节点 Head 临时 SQLite WAL（尾窗 `2.21×` / 总计 `-49.3%`）（含 `tasks_in_flight=1`、块间 `empty_cache()` 与 `8192` 分片冷重编回滚反例）。
+- [Ray Data 多阶段流式管线调度、背压与周期冻结治理](wiki/data-pipeline/ray-data-scheduling-and-backpressure.md) — `verified` · `chip: 5090, x86, intel-f6m173` · 单机~数节点根除 40 s `IssueDetector` 冻结、小数 `num_cpus` 解锁 `ResourceBudget`、物理标定代价分片（8 卡极差 `1.58 s`）、Smith's Rule 门控前置、单分片直通、多档离线真 UHD 边界（`min>=1440 & max>1920`）、375 节点 Head 临时 SQLite WAL（尾窗 `2.21×` / 总计 `-49.3%`）及百节点级切换 `1-Ray-Actor-per-Node + local-mp` 分界（含 `tasks_in_flight=1`、块间 `empty_cache()` 与 `8192` 分片冷重编回滚反例）。
 
 ---
 
