@@ -6,7 +6,7 @@ accelerator: npu
 chip: 910b
 interconnect: [single-card, hccs, roce]
 status: verified
-updated: 2026-12-16
+updated: 2026-12-23
 tags: [hardware-profile, ascend, npu, 910b, 910b3, hccs, l0c, ub, fractal-nz, ascendc]
 sources:
   - cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md
@@ -18,6 +18,7 @@ sources:
   - cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md
   - cases/2026-12-11-ascend-910b1-1p1d-decode-baseline-ablation.md
   - cases/2026-12-16-35b-a3b-moe-gdn-three-track-production-serving.md
+  - cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md
 ---
 
 # Ascend 910B 硬件约束档案
@@ -34,6 +35,8 @@ sources:
   - **128 KB `L0C` 2-bank Ping-Pong 墙**：在长序列量化 Attention 核内，Cube1（`Q×K`）依赖双 64 KB `L0C` bank 做 `unitFlagMode=3` ping-pong 流水。强行拆出 1 个 bank 给 Cube2（`P×V`）实现 Cube1/Cube2 交错调度，会破坏 ping-pong 并导致 `aic_fixpipe_time` 暴涨（`3.83 → 6.24 ms`），整体 Attention 反慢 **`+39.4%`**。因此 910B3 上长序列 Attention 必须接受顺序 Cube1+Cube2 调度架构下限。
   - **192 KB `UB`（实测平台查询 `196,608 B`）容量硬墙、Bank 错位与 `PIPE_V` 竞态陷阱**：高吞吐 Vector 融合核中，以裸 `TBuf` 替换 `TQue` 并按 `mod-1024/2048` 错位排布双缓冲地址，可将 `ResourceConflict` 从 `22.9%` 压至 `0%`（Vector 利用率达 `92.5–94.2%`）；**硬坑**：① 切忌按其他架构 UB 容量放行缓冲——曾有 `230,656 B` 候选在实测 `196,608 B` 910B3 上直接越界，迁移须按真实设备身份重核；② Ascend C 核内 `copy_ubuf_to_ubuf` 后紧接同址 `vmuls` 等矢量计算若漏加 `pipe_barrier(PIPE_V)`，硬件**零报错、零 NaN 却静默输出错误数值（`maxDiff=65536`）**。
   - **UB 尺度表容量上限（实测）**：block-128 量化 Attention 在 UB 分配 `4096 B` scale 缓冲时仅覆盖 `<=131,072` tokens，扩至 `8192 B` 可无痛支持至 **`262,144` tokens**；超过该上限须显式回退至安全路径。
+
+- **910B1 小矩阵反例（单卡图回放）**。T=4 时 TextGR 和 GDN 由 BF16 换到 W8A8，分别从 10.65、17.48 µs 升至 27.16、27.26 µs。T=1 输出头则从 BF16 ND 的 147.5 µs 降到 W8A8 的 90.9 µs。另有 TP4 专家中间维 128 在该 A8W4 路径未过对齐检查。按形状、投影和布局复测，见[消融与微基准](../../raw/2026-12-23-inference-910b1-wave710-evidence.md)。
 
 ## 2. 显存容量与带宽特征
 - 不同子型号存在显存容量差异（常见 32GB / 64GB 档位），做大并发或长上下文部署前必须核对具体 SKU 的 HBM 容量与带宽。
@@ -73,6 +76,8 @@ sources:
   - 流水与同步：Host 下发空隙（`Free` / `Task Wait`）、`Communication (Not Overlapped)`、多卡 `max(Compute) - min(Compute)` TDP 频差；
   - **实际运行频率与测量口径**：910B3 在特定随机 INT8 窗口中实测 `current` 中位 `1600 MHz` 低于额定 `1800 MHz`（同窗读到原因 `mask 8`），不得用额定频率冒充持续运行频率，详见 [Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md)；
   - **显存与进程观测口径**：driver 物理 HBM、PyTorch `allocated/reserved`（盯防 `reserved` 接近上限饿死 `NPUWorkspaceAllocator`）与进程 `RSS/PSS` 需各自独立核对，worker 退出后非零驱动基线不自动等于显存泄露；不依赖 CUDA 的通用排空与 OOM 诊断见 [扩散容量与测量](../inference/diffusion-capacity-and-measurement.md)。
+
+- **910B1 四卡归约等待**。若同一步只有首个归约显著偏长，对齐各 rank 到达时刻，并核对[鲲鹏宿主线程亲和性](cpu-arm64-kunpeng.md)。见[多模态 1P1D 实测](../../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md)。
 
 ## 6. 关联实证案例与技术页
 - 多步消融实证：[多模态扩散推理的并行、显存、通信与流式解码多步复盘](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md) · [8×Ascend 910B3 多模态音视频扩散推理全链路消融与全形状泛化复盘](../../cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md) · [8×Ascend 910B3 长序列稠密扩散屋顶线与无收益/回滚尝试复盘](../../cases/2026-12-09-ascend-910b3-dit-roofline-and-no-gain-attempts.md) · [8×Ascend 910B1 1P1D 分离解码基线多步消融复盘](../../cases/2026-12-11-ascend-910b1-1p1d-decode-baseline-ablation.md) · [35B-A3B 混合 GDN/MoE 三线融合生产服务复盘](../../cases/2026-12-16-35b-a3b-moe-gdn-three-track-production-serving.md)

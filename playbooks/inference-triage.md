@@ -26,6 +26,7 @@ sources:
   - cases/2026-12-11-ascend-910b1-1p1d-decode-baseline-ablation.md
   - cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md
   - cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md
+  - cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md
 ---
 
 # 推理延迟与吞吐排查决策树
@@ -61,6 +62,7 @@ sources:
 | **变分辨率视觉 ViT 遇未见尺寸突发高首调尖刺，或 `torch.compile` 推理期触发十余秒级重编译停顿** | 对比新 shape `rep1 vs rep2` 延迟并逐层打点；核查图输入 stride 连续性与 `autocast(cache_enabled)` 编译/推理一致性 | **cuDNN v9 SDPA 首调 Graph JIT / 非连续 stride 击穿图缓存 / `autocast` guard 失配重编译（`launch-bound`）** | **L3**：入图前 `.contiguous()`；主导/Top-K 形状捕获多批次 CUDA Graph；已编译形状须全留在图内；少量绕过形状启动预热 cuDNN，长尾罕见形状切 `SDPBackend.EFFICIENT_ATTENTION`。见 [多形状 ViT 图捕获与 SDPA JIT 治理](../wiki/inference/gpu-dynamic-shape-cuda-graph-and-sdpa-jit.md) |
 | **多模型共机推理加 ONNX 会话/切 `DEFAULT` 卷积搜索反慢，或 GPU-Util `100%` 但功耗远低于满载** | 查 ONNX `cudnn_conv_algo_search`（`DEFAULT` vs `HEURISTIC`）、同卡会话总数、各算子总 GPU-s 及小 Batch 核 Grid 规模 | **ONNX `DEFAULT` 退化 / 多重模型与过多会话争抢 / 小 Block 串行核假满载（`compute` / `launch-bound`）** | **L2/L3**：变长卷积评估锁定 `HEURISTIC`；控制单卡并发会话数，按总 GPU-s 做重算子独占卡 + 余卡对称均衡；把多组小核合并为单次变长 `<<<B, 512>>>` 发射。见 [多形状 ViT 图捕获与 GPU 聚类](../wiki/inference/gpu-dynamic-shape-cuda-graph-and-sdpa-jit.md) 与 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) |
 | **迁移至 Ascend 950 DT（CANN `9.3.0.P253` / PyTorch 2.13 / `triton-ascend 3.6.0`）遇 `matmul got not support format: (30, 29)`、`dist.broadcast` `NoneType` 崩、切 `npu_fa` 反慢、`npu_bsa` 报 `EZ0019`/错算 `11.9 dB`，或 `tl.dot_scaled` head 0 静默掉精 `33 dB`** | 核对 ① 是否沿用 910B/910C 权重转 `FRACTAL_NZ`（format 29）；② `get_device_capability()` 是否返回 `None`；③ 是否用 `npu_fa` 替代原生 SDPA；④ `npu_bsa` 是否传了 `BNSD`/`bool`；⑤ `tl.dot_scaled` 是否开了 `BM=128, multibuffer=True` | **950 DT 硬件强制 ND 禁 NZ / PyTorch 2.13 能力查询空值 / 旧版 `npu_fa` 负优化（`+3.67%`） / `npu_bsa` 合同违约 / A5 regbase `tl.dot_scaled` 多缓冲竞态** | **L3**：950 DT 全程跳过 format 29 走原生 ND（线性层优先 MXFP4 UOS `3.70×` 或 INT8 `1.91×`，淘汰 Dual-Scale/W4A8）；兜底 `get_device_capability() -> (8,0)`；BF16 稠密保留原生 SDPA，稀疏走 `npu_bsa`（强制 `TND` + `torch.int8` 掩码，达 `1.91×–4.00×`）；`tl.dot_scaled` 收敛 `BM=64` 并逐头对拍（Triton 核受 GM 往返拖累，提速须转 Ascend C Fixpipe→UB）。见 [Ascend 950 档案](../wiki/hardware/ascend-950.md) 与 [950 DT SP=8 消融复盘](../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md) |
+| **1P1D 首字很快，后续却停顿或增大草稿数反慢** | 同步测 P 首 token、D 首块、首步 qlen=1 和稳态图、逐位置接受率 | 首字直出提前交付，KV 拉取或首步分段图仍在后续路径，末位草稿可能很少命中 | 核对副本 TP 选择，分开请求桶与 token 桶。固定代理比较 TTFT、TPOT 和 E2E，见 [910B1 图文 1P1D](../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md) |
 
 ## 2. 二分排查步骤
 
@@ -87,6 +89,8 @@ GPU 用 Nsight Systems（`nsys`），昇腾 NPU 用 `msprof` / `torch_npu.profil
 - **不先测未修改基线自跑底噪，就把 FP16 合批或离散聚类阈值跳变误诊为算子错误**：含硬阈值离散分支（如 UPGMA 距离阈值层次聚类）的 FP16/BF16 管线，未修改基线自身连跑两轮即可在紧贴阈值的个别样本上产生离散跳变；精度审计必先标定未修改基线 `r1 vs r2` 底噪，再并列核查有符号均值（偏置检验）、按合批/非合批分辨率分层、多业务阈值翻转率及优化版自身 `r1 vs r2` 复跑稳定性（详见 [多形状 ViT 图捕获与 GPU 聚类](../wiki/inference/gpu-dynamic-shape-cuda-graph-and-sdpa-jit.md)）。
 - **误将纯 BF16 整网 `whole_compile=True` 当成零漂移，或凭 `SM 95%+` 高功耗误判算力已有效打满**：RTX 5090 2B VLM 实证即使零量化，TorchInductor 跨层 BF16 融合改变累加顺序也会使 2048 维余弦 `cos >= 0.999` 达标率从 `100.00%` 跌至 `91.17%`（`cos_min=0.9916`，宽松 `>=0.990` 门禁可通过、严苛零漂移门禁须关闭 `whole_compile`）；同机静态 `batch=32` CNN 重复假填充可制造 `95.17%` 虚高 SM 与 `495.1 W` 功耗，跨块攒批消假填充后单卡均功耗反降 `-28.0 W` 而有效吞吐反增 `+8.93%`（详见 [Blackwell 精度与无损 BF16 优化](../wiki/inference/gpu-blackwell-precision-and-vlm-quant-tradeoffs.md) 与 [64 卡全非 4K 零损视频管线消融](../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md)）。
 - **误把随机权重 H.264 压缩后的 RGB-PSNR 塌陷当成 VAE 算子掉精，或把 Triton-Ascend 量化 Attention 的近无损精度等同于端到端提速**：Ascend 950 DT 实证切 Tiles VAE 后编码前 Video/Audio Latent 与基线逐位一致（`78.89 / 70.75 dB`），但后端内置 H.264 `CRF=10` 压缩随机噪声视频使 `video_rgb` PSNR 虚跌至 `28.14 dB`；同机 Triton-Ascend 3.6.0 K/V-Smooth 7-bit INT8-PV Attention 虽在 1,000 层累积仅损失 `-0.017 dB`，但因 Cube↔Vector GM 往返与向量转型拖累反比 CANN BF16 SDPA 慢 `+19.4%..+78.4%`，精度原型与速度上线须分开裁决（详见 [扩散容量与测量](../wiki/inference/diffusion-capacity-and-measurement.md) 与 [950 DT SP=8 消融复盘](../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md)）。
+
+- **只用短提示验收候选裁剪**。分别验证 P、D 和草稿路径，覆盖超过候选上限的长提示与多请求并流。冒烟通过后仍有全量 MME 低于门槛的[剪枝反例](../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md)。
 
 ## 4. 扩散音视频分支：先判条件、DiT、解码和交付边界
 
