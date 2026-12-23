@@ -6,7 +6,7 @@ accelerator: npu
 chip: 910c
 interconnect: [single-card, hccs, roce]
 status: verified
-updated: 2026-12-16
+updated: 2026-12-23
 tags: [hardware-profile, ascend, npu, 910c, atlas-a3]
 sources:
   - cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-hybrid-opt.md
@@ -38,6 +38,9 @@ sources:
 - **MoE 融合通信 `enable_fused_mc2`（EP=2 实测）**：
   - `enable_fused_mc2=3`（与 `=2`）显著优于 `=1`/关闭：单变量相对同卡 `S1_ref_s3` 长文本吞吐 `+17.02%`（`=2` 为 `+15.98%`）；相对同卡 `L0_stock` 短 `+4.53%` / 长 `+11.03%`；在 MTP1 锚点下 `=3` 较 `=2` 再胜 `+4.39%`。Round 5 `DP2xTP1+EP2` 下配合 `GDN_INDEX_RACE_FIX=1`（`D1`）相对 `B0` 提速 `decode_tput +5.65%` / `mixed_interference +13.23%` / `longctx_qsa(16K) +18.07%`。
   - **互斥、平台与 `early_eos` 边界**：`enable_fused_mc2` 在 `ascend_config.py` / `shared_experts.py:280/756` 中会自动禁用共享专家融合（不可叠加）；开启 prefill-side MC2 硬性要求 `HCCL_BUFFSIZE>=1280`（否则初始化失败），且在 EP=2 下设 `1536` 实测反降（短 `-1.08%` / 长 `-0.82%`）；`DECODE_ONLY_MC2=1` 为 910B/A2 专属（`#24290`），在 A3 上会负优化。此外，Round 6 二分隔离（`H6_b0_gdnfix_w8a8`：`MC2=0 + GDN_INDEX_RACE_FIX=1 + DENSE_W8A8=1` 全 4 档 QPS `early_eos 0.00%`）已定位混合 16K chunked prefill `early_eos` 的真正触发源为 `CANN MegaMoe (enable_fused_mc2=3)` 叠加 `MAX_NUM_BATCHED_TOKENS=4096`（`11.8%–23.5%` 早截断；R5 窗口亦见 `8.8%–26.5%`）；两条实证修复路径为：(a) 降至 **`MAX_NUM_BATCHED_TOKENS=2048`**（`D4_final`：`0.5/1.0/3.0 QPS` `0.00%`、`2.0 QPS` `2.94%`，且 `ITL P99` 降 **`-39%..-48%`**），或 (b) 显式开启 **Decode-Only MC2 开关（opt-in）**（`MB=2048` 全 4 档 QPS `0.00%` `early_eos`，Atlas A3 伴随 **`-7%..-12%`** 吞吐折衷）。
+- **Atlas A3 `16×910C` (`8P+8D`) `1M` 窗口热点前缀自动扇出与网关极速降级实证（2026-12-23）**：
+  - **热点前缀多副本自动扇出（`--hot-prefix-fanout-reqs 1` vs `0`）**：针对全局共享长 System Prompt / Tool Schema 钉死单张 P 卡导致的尾延迟爆炸，在热前缀持续出现时自动向轻载 P 副本复制预热，使 `Auto-B1` 混合流零超时 QPS 由 `46.5` 升至 **`82.88 QPS（+78.2%）`**、短车控 `≤350ms` 达标 QPS 由 `0` 破局至 **`18.84 QPS`**、`conc=64` 短车控 P50 降 `-47.4%`、4/6 路 720P 多图并发 `c=16` TTFT P50 分别降 **`-29.8%`（`888.6→624.1ms`）与 `-36.9%`（`1,047.5→661.2ms`）**（`8/8` P 卡全量均衡点亮）。
+  - **工具调用极速档 + 零调用/假完成自动降级思考档**：纯 `thinking_off` 存在无调用假执行幻觉，而纯 `thinking_on` P50 达 `1,540ms`；网关默认强约束 `thinking_off`，当返回无 `tool_calls` 且命中假完成话术（如`已为您/已完成/已设置/已开启/已执行`）或不属于明确拒答/追问词（**切忌把裸词`"安全"`写入拒答白名单，否则`"均在安全范围内"`会压制合法降级**）时自动切 `thinking_on` 重试（后端须开 `--reasoning-parser`），200 题 `Auto-T5` 实测 **`200/200（100.0%）`、0 幻觉、15% 降级率、端到端 P50 `687ms`（`-55%`）**。
 - **Atlas A3 HDK `25.5.1` PD 分离（Mooncake 与双机 `1P1D / 3P1D` 实测）**：`ASCEND_ENABLE_USE_FABRIC_MEM=1` 可与 Mooncake 原生协同，暖态 D2D KV 传输实测 **`~58–73 GB/s`**；需设 `GBSA_PAGE_SIZE=128`（省略 `--block-size`）、两端一致 `kv_lease_duration=120`、`--no-enable-prefix-caching`、`engram dp_shared_memory=false`、`--network host`、Proxy `/healthcheck`，并省略 `--chat-template` 与 `--reasoning-parser` / `--tool-call-parser <model_parser>`。在 192/320 vCPU 双机同集复核（`1.0 QPS` 生产混合流）中，**`1P1D`（`MBT=8192`）将 `ITL P99` 压降 6× 至 `33.7–34.4 ms`**（`stall_rate_200ms=0%`，双机误差 `<1%`），扩至 **`3P1D_4die`** 在 `4.0 QPS` 全点通过 SLA（总吞吐 `528.8 tok/s`，`ITL P99 49.6 ms`）；`MTP=3` 在 910C PD 上全面劣于 `MTP=2`。
 
 ## 4. 执行模型、图捕获与 Host 耦合特征

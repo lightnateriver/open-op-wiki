@@ -51,7 +51,7 @@ sources:
   - **GM 读带宽不对称（外部真机实测）**：`sgl-kernel-npu` 实测 Cube MTE2 读 GM 达 `0.655 TB/s`，而 AIV 直接读 GM 仅 `0.154 TB/s`（**相差 `4.25×`**），大权重 GEMV 禁甩给 AIV。
 - **多模态 DiT 常驻红利**：8 卡 SP=8 开启 MXFP4 UOS + BSA 后单卡 Alloc 压至 `42.03 GiB`（较 BF16 `-27.81 GiB`），叠加 50 层大文本编码器全常驻仍余 `>40 GiB`，文本编码提速 **`11.05×`**。
 - **LLM 单卡 `TP=1` 全面碾压 `TP=2`**：96 GiB HBM 单卡轻松承载 44 GiB 权重 + 大 KV；`TP=1` 达 `9,439 tok/s/die`（vs `TP=2` `3,000 tok/s/die` = **`3.15×`**），应优先 `TP=1 + DP=N` 或 `TP=1` PD 分离。
-- **Engram PLE 双模帕累托律**：In-HBM（`cpu_offload=false`，占 `19.1 GiB`）彻底消除 8 进程宿主 DRAM 争抢，在线 SLA 全胜；Host-Offload（`cpu_offload=true`，多释 `19 GiB` KV 至 `~55.3 GiB`）仅适于 `c=320–384`/卡单波离线洪峰或单卡 `256K` 超长文。
+- **Engram PLE 共享内存重叠新实证（`8×950DT DP=8 + MTP=2 + 1M`）**：开启 `cpu_offload=true + dp_shared_memory=true + multistream_engram_overlap=true` 相对 In-HBM（`cpu_offload=false`）将单卡可用 KV 显存由 `43.53` 提至 **`62.60 GiB/die（+19.07 GiB/die = +43.8% KV，整机 +152.6 GiB）`**、启动耗时由 `450s` 降至 **`286s（-36.4%）`**，且 **`c=1..128` 全区间零延迟税**（`c=1` `12.71→12.66ms`、`c=64` `45.49→45.67ms`、`c=128` 反快 `+5.5%` `1,910.5→2,015.6 tok/s`、`cold_16k c=8` ITL `-34.5%`），仅在 `c=256` 触发主机带宽饱和（`-19.4%`）；因此 `DP=8` 在线服务（`c<=128`）推荐启用共享重叠 Engram，而 `c>=256` 极高并发或独立 PD 单进程仍保留 In-HBM。
 - **原生休眠唤醒**：须设 `weight_nz_mode=0`，单卡释放 **`82.81 GiB`** HBM（冷睡 `7.43s`、热睡 **`0.631s`**、唤醒 **`1.409s`**、`0 MB` 泄漏、`10/10` 一致）。
 
 ## 3. 互联拓扑、SP=8、PD 分离（`DEVICE_URMA`）与 `MTP=2` 交叉点
@@ -66,7 +66,9 @@ sources:
   - `rag_longctx` 16K–34K `C=256`（**`5P+3D DEVICE_URMA + MTP=2`**）：**`3,517.4 tok/s`**（`439.7/card` goodput / `468.5 raw/card`, PASS），`TTFT95 3,951ms`、`TPOT95 13.20ms`、`ITL99 43.1ms`（同开 `MTP=2` 对比 `DP=8` 原始 `+24.0%`、解码 `2.59×`、降抖 **`14.1×`**）。
 - **`MTP=2` vs `MTP=1` 并发交叉点（`~100–120 req/die`）**：在线 SLA（`<=96–110 req/die`）`MTP=2` 全胜（`c=1 169.4 tok/s/u`）；超并发离线洪峰（`c=1,024..3,072`）`MTP=1` 反胜（`71,599 vs 45,174 tok/s`, `13.18M vs 11.05M tok/MW`）。
 - **8 卡 PD 配比帕累托定理 & `Sticky-2C` 路由**：三点实证锁定 **`5P+3D`** 为长文 RAG 最优（`4P+4D` 预填充受限；`6P+2D` 虽借 Sticky-2C 将热点溢出由 `616→7` `-98.9%` 并打平 `694W/702W` 功耗，但 2D 解码 KV 池仅 `2.71M tok`，`C>=320` 触发解码抢占）；`5P+3D + MTP=2 + 694 GiB Slab L2` 统一栈 `400×26.73K` 三跳达 **`4.04×` 墙钟 / `4.24×` TTFT P50 / `4.10×` TTFT P95 / `93.61%` 命中 / `398/400` 零错**（`4P+4D` 同步达 `95.77%` / `5.03×` TTFT P95）。
-- **单卡 `19K → 246K` (`~256K`) 超长上下文**：线性预填充（`246K` TTFT `12.66s`）+ 近恒定 **`O(1)` 解码 `220–258 tok/s/u`** + **`21/21 (100%)` 捞针无损**。
+- **单卡 `19K → 246K` (`~256K`) 及 `1M` 超长上下文**：线性预填充（`246K` TTFT `12.66s`、`897K` PD `76.0s`/ITL `5.12ms`、`1.027M` `101.3s`）+ 近恒定 **`O(1)` 解码 `195–258 tok/s/u`** + **`100%` 捞针无损**。
+- **跨机多节点 UB/RoCE `DEVICE_URMA` PD（`5P+4D` 双机实证）**：各节点显式设 `VLLM_HOST_IP=<节点内网管理IP>` + `--host 0.0.0.0`，`MooncakeConnectorV2` 自动建立跨机 `DEVICE_URMA` 传输（`2,700+` 请求 `0` 错）；叠加路由网关热点前缀自动多副本扇出（`--hot-prefix-fanout-reqs 1`），`HVAC c=4` **`3.75×` QPS / `15.6×` P95 压降（`8,181→523.4ms`）**、`HVAC c=16` **`3.59×` QPS / `10.9×` P95**、`MIX c=32` **`2.32×` QPS / `img P95 -6.66×`（`7,830→1,176ms`）**、`MIX c=64` **`51.75 QPS（+46.8%）` 且 `img P95 1,266ms`**。
+- **PyTorch `direct_register_custom_op` + `from __future__ import annotations` 模块作用域坑**：在启用 PEP 563 延迟注解的自定义算子模块中若将 `import torch` 延后至函数内部，`torch._library.infer_schema` 解析 `torch.Tensor` 注解会在真机启动时报 `Unsupported type annotation torch.Tensor (name 'torch' is not defined)`；须在模块顶层绑定 `try: import torch except ImportError: torch = None`。
 
 ## 4. 执行模型、图捕获与 Host 耦合特征
 - **950 容器灵衢设备透传红线**：启动 950 容器必须挂载 `/dev/{ubcore,uburma,ubagg,ummu,hisi_soc_cache_mgmt}` 并授予 `--cap-add=IPC_LOCK/SYS_NICE/SYS_RESOURCE`，同时**去除旧 910B 模板的 `/dev/devmm_svm`**，否则触发 **`507033 (TsdOpen failed)`**。
