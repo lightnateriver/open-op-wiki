@@ -87,6 +87,16 @@ sources: []
   - **`4P+4D` vs `5P+3D` vs `6P+2D` 8 卡 PD 配比帕累托定理 & `Sticky-2C` 路由**：实测证实 `4P+4D` 预填充不足；`6P+2D` 在热点前缀数 `< N_P` 时无状态 `hash % 6` 触发 `616` 次冷溢出，切换 **Sticky-2C（Power-of-Two-Choices 粘性双副本）**后溢出暴降 **`-98.9%`（`616 → 7`）**、6P/2D 功算近乎 `1:1`（`694W vs 702W`）且原始吞吐冲至 `495.0 tok/s/c`（`3,960 tok/s`），但 2D 总解码 HBM KV 池仅 `2.71M tok`，`C>=320` 触发解码抢占（`ITL99 303–330ms`）。**`5P+3D`（3D=`4.06M tok` 零抢占）由此被三点实证锁定为 8 卡 950DT 长上下文 RAG 唯一帕累托最优配比**。
   - **上游回流与 Prior Art 归属**：锁页内存整页拼接已以 `NPUOffloadingSpec` 的 `kv_connector_extra_config.pack_pinned_slabs`（opt-in）形态提报上游 PR **`vllm-project/vllm-ascend#27820`**；`blocks_per_chunk > 1` Mamba handoff 丢弃问题同步显式致谢社区先驱 PR `vllm-project/vllm#58413`（`@Lynskylate`/`@orozery` 的 partial-tail 路径），本侧补齐非 partial-tail 场景的 Turn-1 对齐修复与 4 桶 `mod 4` 全硅实证。
 
+### 6. 统一 `1M` 上下文、跨代 `O29A + multistream_overlap` 与智能座舱 `Auto-Bench 1.0` 实证
+- **单卡 96 GiB In-HBM `1M` 窗口实测（`engram cpu_offload=false`, `MTP=2`）**：可用 KV 达 **`34.84 GiB`（`1,570,964` tokens = 单卡并发 `1.50×` 1M 上下文）**；`136.5K`（`6.44s` / `5.74ms`）→ `272.9K`（`13.85s` / `5.86ms`）→ `545.7K`（`31.43s` / `6.44ms`）→ **`897K` PD 端到端（`76.04s` / `5.12ms = 195.3 tok/s/u`）** → **`1,027,075` tok (`1M`)（`101.28s`）** 全档 100% 捞针 PASS；超限请求由纯 Rust `rsi-pd-router` V2.14.2 网关 **`12.4 ms`**（引擎 `452 ms`）返回 `HTTP 400` 零崩溃。
+- **跨代 `O29A + multistream_overlap_shared_expert=True` 物理边界（含 PR `#27404` BF16 `validate_consistency()` 容差修复）**：同卡严格 A/B 实测在 950DT 上全 5 档并发（`c=1/4/16/32/64`）纯 Decode ITL 一致提速 **`+1.1%`–`+3.8%`**（`c=1` 不开 `static_kernel` 冲至 **`208.8 tok/s/u`**, `4.79ms`；`c=64` `12.03 → 11.68ms` / `+3.0%`），因 Prefill 同步略增 `+31..105ms`，**在 PD 分离中仅对纯 Decode (`D`) 节点开启、Prefill (`P`) 保持关闭**；对照 Atlas A3 (`910C`) Decode 中性（`±1.3%`）。
+- **8 卡 `5P+3D DEVICE_URMA + 1M + rsi-pd-router V2.14.2` 智能座舱 `Auto-Bench 1.0` 全套实测**：
+  - `Auto-T1`（5 轮中位 720P 环视）：`0/1/2/4/6` 图分别 **`153.4 / 194.7 / 195.6 / 204.5 / 206.8 ms`**（6 路环视较 16 卡 A3 `831.6ms` 快 **`4.02×`**）；
+  - `Auto-T2`（4K COVESA 缓存卫生）：置首 `P95 1,753.4ms` → 置尾 **`259.2ms`（`6.76×` 压降）**；
+  - `Auto-T3`（`512K` 混压 `c=32` 短流防头阻）：`512K` TTFT `34.1s` 且同池短流 `P95` 仅 **`931.4 ms`**（较 A3 `10,710ms` 低 **`11.5×`**）；
+  - `Auto-T5`（200 题车控 FC）：思考档（`mt=1024`）**`200/200 (100%)`**（P50 `1,423ms`）；裸关思考档（`mt=256`）`163/200 (81.5%)` 存在 `36` 例口头“假执行幻觉”，与 A3 结论跨代一致；
+  - `Auto-B1`（`60%` 车控 + `25%` TTS + `15%` 720P 多图混合流爬坡）：`c=96` 冲至 **`93.85 QPS`（`512/512` 零错，多图 `img P95 817.8ms` 远低于 `1,500ms` SLA）**，单卡 QPS 密度达 16 卡 A3 的 **`4.75×–5.89×`**。
+
 ## 何时别用 / 负优化与反例边界（No-Gain & Caveats）
 1. **TextGR FRACTAL_NZ 阈值勿放宽至 `<= 16384`**：`max1024` 为 950DT 甜点，放宽至 `<= 16384` 会导致长文/大批量 prefill 吞吐退化 **`-6%` 至 `-20%`**。
 2. **严禁对稠密层再叠在线动态 `W8A8`（`O32-A5`）**：在 `c=1..384` 全区间均劣于原生无损 BF16 + `weight_nz_mode=2`。
