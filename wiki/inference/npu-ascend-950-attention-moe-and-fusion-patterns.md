@@ -8,20 +8,21 @@ interconnect: [single-card, hccs, roce]
 bottleneck: [compute, memory-bw, comm, launch-bound, memory-cap]
 model_arch: [dense, moe, diffusion, vlm]
 hardware: "Ascend 950 系列（950PR / 950DT / Atlas 350，4–36 AIC，AIC:AIV=1:2，灵衢 2.0 / HCCS / RoCE）"
-stack: "CANN 9.2–9.3 / Ascend C / CCE / CATLASS v2.3 / ops-tilelang / Triton-Ascend 3.6 / DeepGEMM-Ascend / FlashMLA / DeepEP-Ascend / TorchTitan-NPU"
+stack: "CANN 9.2–9.3 / Ascend C / CANNBot-DSL 0.8.5 / CCE / CATLASS v2.3 / ops-tilelang / Triton-Ascend 3.6 / DeepGEMM-Ascend / FlashMLA / DeepEP-Ascend / TorchTitan-NPU"
 os_env: "Linux"
 status: seed
 updated: 2026-12-23
-tags: [950, attention, paged-attention, split-kv, gqa, moe, grouped-matmul, mc2, vector-fusion, mxfp8, hif8, mxfp4, backward]
+tags: [950, cannbot-dsl, attention, paged-attention, split-kv, gqa, moe, grouped-matmul, mc2, vector-fusion, mxfp8, hif8, mxfp4, backward]
 sources:
   - raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md
+  - raw/2026-12-23-inference-ascend950-cannbot-dsl-notes.md
   - cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md
   - cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md
 ---
 
 # Ascend 950 高性能 Attention、MoE GroupedMatmul、高频 Vector 融合与训练反向模式
 
-> **证据与适用说明**：本页提炼自 `FlashMLA`、`DeepGEMM-Ascend`、`DeepEP-Ascend`、`sgl-kernel-npu`、`ops-tensor`（BLAZE）、`ops-transformer`、`ops-tilelang`、`cann-samples`、`cann-recipes-train`、`RedRSI-Serve` 与 `AutoKernel` 的 950 一手源码与公开技术报告（`status: seed`）；文中引用的外部公开性能指标均注明外部对比基线与来源，迁入具体业务模型前须做本机同口径单变量验证。
+> **证据与适用说明**：本页提炼自 `CANNBot-DSL`（0.8.5，58 个 950 生产算子源码）、`FlashMLA`、`DeepGEMM-Ascend`、`DeepEP-Ascend`、`sgl-kernel-npu`、`ops-tensor`（BLAZE）、`ops-transformer`、`ops-tilelang`、`cann-samples`、`cann-recipes-train`、`RedRSI-Serve` 与 `AutoKernel` 的 950 一手源码与公开技术报告（`status: seed`）；文中引用的外部公开性能指标均注明外部对比基线与来源，迁入具体业务模型前须做本机同口径单变量验证。针对 950 系列开发下列融合算子时，可将 **`CANNBot-DSL`**（Python→Ascend C + 自动片上同步）作为免手写裸 C++ 同步的实用加速选项。
 
 ## 一句话结论
 > 在 Ascend 950 上设计 Attention / MoE / Vector 融合与训练反向算子，核心围绕五条物理杠杆：**① Decode 将 GQA `G×(1+k)` 打包入 Cube `M0=16` 并令 KV+Scale 同 token 紧邻（128 B 粒度）；② Split-KV 与 Online Softmax 严格用 IEEE `-INFINITY` 防 `NaN`；③ MoE 反向 `KGrouped dW` 必清零空专家并采用 Block `32×32` MXFP8 或 `all_hif8` 保前反向一致；④ Vector 融合走全 AIV 持久网格 + 216 KB UB 零溢出 + 寄存器常驻规约；⑤ Norm 权重梯度 `dgamma/dbeta` 必用 Two-Stage 确定性规约、严禁多核 `GM AtomicAdd`**。
@@ -43,6 +44,10 @@ sources:
 ### 1. Decode / PagedAttention / GQA 打包与 Split-KV Flash-Decoding
 - **Paged KV 访存与元数据复用**：对齐 128 B 访存粒度；低比特 KV+Scale 同 token 紧邻打包避免 MTE2 随机请求翻倍；`gather2` 合并双页/双 token 突破 16-entry DMA 队列；AIV 在 UB 用 `vsstb`（`+1` 行 pad 消 Bank 冲突）做 ND→NZ 后经 `UB→L1` 直供 Cube；同步跨层复用 Paged/GBSA 调度元数据（`RedRSI-Serve` 公开实测相对逐层重构降构建开销 **`2.5–3.8×`**）。
 - **GQA 打包入 Cube M 维**：950 Cube 最小分形 `M0 = 16`，单 head `S_q = 1` 浪费 `93.75%` 算力；将同 KV head 的 `G = H_q/H_kv` 个 Query heads 与 MTP 步长 `S_q = 1+k` 合并进 M 维 $M_{\text{cube}} = \text{AlignUp}(G \cdot S_q, 16)$（MLA 吸收后 $H_q=64$ 天然打满 4 块分形）。
+- **全量化 Attention 与块稀疏实现要点（`CANNBot-DSL` 950 官方样板实证）**：
+  - **MXFP8 全量化 FA（`flash_attn_mxfp8_fullquant`）**：Q/K scale 沿头维分组、**V scale 沿 KV token 轴分组**（每 32 元素共享 1 个 E8M0，相邻 2 个打包为末维 `2`），配 AICPU 异步调度 metadata 跨调用缓存（`metadata_state` + `lengths_epoch`）覆盖 Prefill/Decode 与 `PA_BNBD`/`PA_BBND`/`PA_NZ`；
+  - **HiF8 全量化 FA（`flash_attn_hif8_fullquant`）**：将 `p_scale` 通过偏移最大值 $m = m_0 - \ln(p_{\text{scale}})$ 折入在线 Softmax，分母 $l$ 使用量化前指数和使 `p_scale` 在 $O = \text{acc}/l$ 中精确抵消；概率块经四槽寄存器打包成 HiF8 NZ 经共享 L1 喂入 PV；
+  - **FP8 块稀疏 FA（`quant_block_sparse_attn`）**：两块 128-token 稀疏 KV 拼为 256-wide 宏块 + AICPU 同流生成任务表（零 Host 读回）。
 - **Split-KV 两阶段防 `NaN` 归约**：长序列小 Batch（$B \cdot H_{kv} \ll \text{num\_aic}$）沿 $S_{kv}$ 切 $P$ 片（配贪心负载均衡降尾部不均），Stage 1 输出 FP32 $(O_p, \text{lse}_p)$ 至 512 B 对齐 workspace（空分片严格置 IEEE **`-INFINITY`**，**严禁有限底 `-1e6`**）；Stage 2 先判 `isfinite(m_global)`（全空直接写 0，彻底杜绝 `exp(-inf - (-inf)) = NaN`），再算 $w_p = \exp(\text{lse}_p - m_{\text{global}})$ 与归一化输出。
 
 ### 2. LLM / DiT 六大高频 Vector 融合模式（持久化 AIV 网格 + UB ≤ 216 KB）
@@ -51,10 +56,10 @@ sources:
 3. **`QK-RMSNorm + Partial / Rotate-Half RoPE`**：全 AIV 持久网格按连续切片拆开旋转与透传段（如 `D=128, rotary=96` 拆 `[0:48],[48:96],[96:128]` 零 gather，且同 token 下全部 heads 共享 `cos/sin`；本机 950DT 相对非融合 PyTorch 基线单变量实测 **`2.29×`**）；通用偶维度在 RegBase 可用 `DIST_UNPACK_B16` 零 UB 临时张量完成旋转。
 4. **`MoE TopK Router + EPLB 映射`（`ops-tilelang` 范式）**：用 7 个 FP32 VReg（`7×64=448` 专家）单次寄存器常驻平衡归约树（`'ge'` 保并列小下标）；`int64` 专家索引经双倍长 `int32` UB 缓冲清零高 32 位后只写偶数槽，再用 `T.view(..., int64)` 零拷贝整块回写 GM。
 5. **`Residual + Gated AdaLN Modulation`**：全 AIV 持久网格 + 2 的幂列切块（`TILE=2048` 严格压在 216 KB UB 零溢出），Pass 1 融合 `u = r + g*b` 写残差并累 `ssq`，Pass 2 复用热 L2 中 `u` 完成 `RMSNorm + (1+scale) + shift`。
-6. **`ChunkLoss`（大词表训练）**：沿 Token 维切 chunk（`1024–2048`）片上算 `LogSumExp + NLL` 避免物化 `[B*S, Vocab]` FP32 logits，反向本地 FP32 累加 `dW_vocab` 将 $K$ 次 ReduceScatter 合并为 **1 次**。
+6. **`ChunkLoss` / `FusedLinearCrossEntropy`（大词表训练）**：沿 Token 维切 chunk（`1024–2048`）或用 950 `L0C→UB` 128 KiB 双缓冲交接环直接片上算 `LogSumExp + NLL` 避免物化 `[B*S, Vocab]` FP32 logits（`CANNBot-DSL` `fused_linear_cross_entropy` 在 950PR `(512,1024,155648)` 相对仓内分离基线省 **`-957.4 µs` / `-33.8%`**），反向本地 FP32 累加 `dW_vocab` 将 $K$ 次 ReduceScatter 合并为 **1 次**。
 
 ### 3. MoE 反向、低精度前反向一致与 Vector 反向准则
-- **MoE GroupedMatmul 三核分工**：前向 `Y = XW` 与激活梯度 `dX = dY W^T` 走 `MGroupedContiguousWithPsumLayout`；权重梯度 `dW = X^T dY` 走 `KGroupedContiguousWithPsumLayout`（变长 `eff_shape_k`），覆盖写模式（`!kWithAccumulation`）入口**必调 `epilogue.aiv_zero_empty_groups` 清零 0-token 专家**。需要 bit-exact 确定性 `dW` 时用 StreamK + 固定树 AIV 规约（`schedule mode 1`），规避浮点 `SetAtomicAdd` 顺序漂移。
+- **MoE 融合与 GroupedMatmul 三核分工**：推理侧 `grouped_matmul_finalize_routing`（MXFP8 + `L0C→UB` split-M + 共享专家融合，`CANNBot-DSL` 公开报告相对内置 `aclnnGroupedMatmulFinalizeRoutingV3` 几何均值快 **`1.23×`**、最高 **`1.58×`**，极端不均场景 `0.83×`）与 `mega_moe`/`moonep`（动态冗余专家确定性 `dispatch`/`prefetch_weight`/`combine`/`reduce_grad`）均可作为 950 参考样板；训练侧前向 `Y = XW` 与激活梯度 `dX = dY W^T` 走 `MGroupedContiguousWithPsumLayout`；权重梯度 `dW = X^T dY` 走 `KGroupedContiguousWithPsumLayout`（变长 `eff_shape_k`），覆盖写模式（`!kWithAccumulation`）入口**必调 `epilogue.aiv_zero_empty_groups` 清零 0-token 专家**。需要 bit-exact 确定性 `dW` 时用 StreamK + 固定树 AIV 规约（`schedule mode 1`），规避浮点 `SetAtomicAdd` 顺序漂移。
 - **低精训练前反向一致（950 SuperPoD 公开实证）**：
   - **Block `32×32` MXFP8 权重 + 双轴激活量化（`all_block_fp8`/`mix`，公开报 `1.2×` vs BF16）**：权重单次按 `32×32` 块量化并广播 `s1`/`s2` 两套尺度，保证前向 $W$ 与反向 $W^T$ 数值 100% 一致；激活前向一次双轴量化出沿 $K$ 与沿 $M$ 视图，反向仅需量化 `dY` 一次；路由专家 MXFP4 QAT 走 `MXFP4 → Block MXFP8` 一步融合转换。
   - **`all_hif8` Per-Tensor Current Scaling（公开报 `1.3×` vs BF16）**：HiF8 锥形精度覆盖 38 档指数（`[-22, 15]`），标量 scale 转置不变，省双轴量化（暂不支持 FSDP 预量化与 MXFP4 QAT）。
@@ -65,6 +70,7 @@ sources:
 ### 无明显收益场景（No-Gain）
 - **窄 M 场景把大权重/长 KV GEMV 整体甩给 AIV 读 GM**：仅片上已有数据的极窄局部点积可用空闲 AIV 分担；直接让 AIV 读 GM 带宽仅 `0.154 TB/s` vs Cube DMA `0.655 TB/s`（慢 **`4.25×`**，`sgl-kernel-npu` `Compressor` 950 实测）。
 - **盲信 `mte2_ratio ≈ 1.0` 对多轴交错 Reduce（`ARAR...`）强行改大块预搬**：仅在碎读病态（`R1*dtypeSize ≤ 16 B`）获益；中等 64 B burst 相对原 Reduce 路径实测反而变慢 **`28% ~ 10×`**。
+- **极端路由不均 MoE 场景盲目替换内置 `aclnnGroupedMatmulFinalizeRoutingV3`**：`CANNBot-DSL` `grouped_matmul_finalize_routing` 公开报告几何均值快 `1.23×`（最高 `1.58×`），但在极端路由不均分布下相对内置算子仅 **`0.83×`**（反慢），须按实际 token 分布同口径单变量复测再决策。
 
 ### 负优化与副作用（Regression / Pitfalls）
 - **多核直接对 `dgamma`/`dbeta` 调用 `GM AtomicAdd`**：950 实测 `ATOMIC_GM` 单次往返延迟约 **`16,900 cycles`**，64 AIV 并发抢写同一 `[H]` 向量会引发原子拥塞雪崩并破坏确定性。
@@ -76,4 +82,4 @@ sources:
 ## 实证案例与关联条目
 - 关联硬件卡：[Ascend 950 硬件约束档案](../hardware/ascend-950.md)
 - 关联技术页：[Ascend 950 微架构、五层 API 与排障规范](npu-ascend-950-kernel-architecture-and-dsl.md) · [Ascend 稠密低比特 Attention 与片上融合](npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md) · [Ascend 三平台 GEMM 布局与分派](npu-ascend-w8a8-gemm-layout-and-dispatch.md)
-- 关联案例与溯源：[Ascend 950 全生态调研与四桶盘点](../../cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md) · [8×950 DT SP=8 多模态消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md) · [调研证据登记](../../raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md)
+- 关联案例与溯源：[Ascend 950 全生态调研与四桶盘点](../../cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md) · [8×950 DT SP=8 多模态消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md) · [调研证据登记](../../raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md) · [CANNBot-DSL 0.8.5 调研笔记](../../raw/2026-12-23-inference-ascend950-cannbot-dsl-notes.md)

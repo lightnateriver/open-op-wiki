@@ -16,6 +16,7 @@ sources:
   - cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md
   - cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md
   - raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md
+  - raw/2026-12-23-inference-ascend950-cannbot-dsl-notes.md
 ---
 
 # Ascend 性能测量、工具边界与重叠诊断反例
@@ -36,7 +37,7 @@ sources:
 |---|---|---|
 | 910B3 | 特定随机INT8窗口current低于rated且读到原因mask8 | 不转授真实模型、其他数据或其他设备；不自动通过改功率/频率获取结果 |
 | 910C | 一个窗口253正式点1850/1850MHz且原因0，另有同窗重叠消融 | 不将其他窗口的时钟或功耗带入当前利用率分母 |
-| 950 (`950PR / 950DT`, 公开调研 `hypothesis`) | 满载动态热降频（950DT 稳态降约 `-13.7%`、950PR `-9.9%`、跨 Session 漂移 `~5%`）；双档主频 `1650/1800 MHz`；`msprof --aic-metrics=PipeUtilization` 与 `npusim`（取代旧 `msopprof simulator`） | 对比前后算子必须同进程固定热身后 `A-B-A-B` 交替测速并并行采 `npu-smi info -t common` 负载 `curFreq`；camodel `[SIM_ONLY]` `l2_size`/周期参数严禁等同真机；多轴交错 Reduce 下 `mte2_ratio ≈ 1.0` 会误导（中等 64B burst 改大块预搬反慢 `28%–10×`） |
+| 950 (`950PR / 950DT`, 公开调研 `hypothesis`) | 满载动态热降频（950DT 稳态降约 `-13.7%`、950PR `-9.9%`、跨 Session 漂移 `~5%`）；双档主频 `1650/1800 MHz`；`msprof --aic-metrics=PipeUtilization`、`npusim`（取代旧 `msopprof simulator`）与 `CANNBot-DSL` `disablepipes` 流水消融 | 对比前后算子必须同进程固定热身后 `A-B-A-B` 交替测速并并行采 `npu-smi info -t common` 负载 `curFreq`；纯矩阵乘 Roofline 须取表 3-1 **仅 Cube 峰值**（误用 Cube+Vector 合计高估 BF16/TF32 `+12.5%`、FP8 `+6.2%`、MXFP4 `+3.1%`）；`disablepipes` 屏蔽单流水时间差因流水重叠不可直当纯搬运耗时；camodel `[SIM_ONLY]` `l2_size`/周期参数严禁等同真机；多轴交错 Reduce 下 `mte2_ratio ≈ 1.0` 会误导（中等 64B burst 改大块预搬反慢 `28%–10×`） |
 | GPU | 指标名称、工具前端和报告格式不同 | 通用分层方法可参考，具体计数含义和性能不可迁移 |
 
 ## 计时与因果检查
@@ -54,6 +55,7 @@ sources:
 - **代理指标改善不等于端到端变快**：银行/资源冲突比例由 `22.18%` 降至 `18.64%`，但纯 task 与无 Event 同步 API 反而变慢（EXP-045）。
 - **重叠区间活动时长不是可回收尾部**：AIV Vector 活动约 `4.2 ms`，去除对应必要输出的诊断版 API 仅缩短约 `0.12 ms`（说明绝大部分已被重叠隐藏，EXP-326）；去掉中间 C0 退休同步的同库配对净差仅 `0.443 / 3.645 / 2.962 µs`，否决其解释约 `0.93 ms` 差额的主因假设（EXP-328）。
 - **Ascend 950 `mte2_ratio ≈ 1.0` 误导与未控热降频漂移（公开实证 `hypothesis`）**：多轴交错 Reduce（`ARAR...`）在中等 64 B burst 场景即使 `mte2_ratio ≈ 1.0`，改大块预搬反慢 `28%–10×`（仅 `R1*dtypeSize ≤ 16 B` 碎读病态获益）；950DT `-13.7%` / 950PR `-9.9%` 稳态热降频与跨 Session `~5%` 漂移会完全淹没常规微优化，且 `npusim`/camodel `[SIM_ONLY]` 私有参数不可替代真机标定。
+- **Ascend 950 表 3-1 合计峰值高估与 `disablepipes` 流水重叠误判（官方调优指南 `hypothesis`）**：纯矩阵乘仅消耗 Cube 算力，若误用白皮书表 3-1「Cube+Vector 合计峰值」作 Roofline 分母，32 AIC 档会相对仅 Cube 峰值（`432 / 865 / 1730 / 216 T`）分别高估 BF16/TF32 `+12.5%`、FP8 `+6.2%`、MXFP4 `+3.1%`；用 `CANNBot-DSL` `debug_options={"disablepipes": "mte2"}` 屏蔽单流水时，因流水存在并发重叠，屏蔽前后差值仅反映暴露时间，不可直当纯搬运耗时。
 
 ### 负优化与副作用
 
@@ -68,4 +70,4 @@ sources:
 - 关联硬件卡：[Ascend 910B 硬件约束档案](../hardware/ascend-910b.md) · [Ascend 910C 硬件约束档案](../hardware/ascend-910c.md) · [Ascend 950 硬件约束档案](../hardware/ascend-950.md)
 - 关联排查与容量页：[推理延迟与吞吐排查决策树](../../playbooks/inference-triage.md) · [Host CPU、内存与 OS 排查决策树](../../playbooks/host-os-triage.md) · [扩散链路的容量边界与测量归因](../inference/diffusion-capacity-and-measurement.md) · [昇腾官方生态与 Agent 工具链导览](npu-ascend-official-ecosystem-and-agent-tooling.md) · [Ascend 950 微架构、五层 API 与排障规范](../inference/npu-ascend-950-kernel-architecture-and-dsl.md)
 - 实证案例：[Ascend 性能测量、工具边界与重叠诊断反例](../../cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md) · [Ascend 950 全生态调研与四桶盘点](../../cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md)
-- 脱敏证据摘要：[measurement 证据摘要](../../raw/2026-12-11-ascend-measurement-evidence.md) · [Ascend 950 调研证据登记](../../raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md)
+- 脱敏证据摘要：[measurement 证据摘要](../../raw/2026-12-11-ascend-measurement-evidence.md) · [Ascend 950 调研证据登记](../../raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md) · [CANNBot-DSL 0.8.5 调研笔记](../../raw/2026-12-23-inference-ascend950-cannbot-dsl-notes.md)

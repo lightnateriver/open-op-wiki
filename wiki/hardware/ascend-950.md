@@ -7,12 +7,13 @@ chip: 950
 interconnect: [single-card, hccs, roce]
 status: verified
 updated: 2026-12-23
-tags: [hardware-profile, ascend, npu, 950, 950dt, 950pr, atlas-a5, arch35, dav-3510, lingqu, mxfp8, mxfp4, hif8, uos, triton-ascend, bsa, nd-only, urma, simt]
+tags: [hardware-profile, ascend, npu, 950, 950dt, 950pr, atlas-a5, arch35, dav-3510, lingqu, cannbot-dsl, mxfp8, mxfp4, hif8, uos, triton-ascend, bsa, nd-only, urma, simt]
 sources:
   - cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md
   - cases/2026-12-23-ascend-950dt-35b-a3b-full-stack-pd-urma-and-l2dram.md
   - cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md
   - raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md
+  - raw/2026-12-23-inference-ascend950-cannbot-dsl-notes.md
 ---
 
 # Ascend 950DT (Atlas A5) 硬件约束档案
@@ -32,11 +33,12 @@ sources:
 - **CANN `9.3.0.P253` 与 Triton-Ascend `3.6.0` 算子边界**：
   - `npu_dynamic_mx_quant` 返回 3D `(N, ceil(K/64), 2)` uint8 scale；`npu_swiglu_mx_quant` 仅支持 MXFP8（传 FP4 报 `561002`）；`npu_swiglu` 门控/上投影切分顺序需离线交换半区；
   - **Attention 算子**：原生 BF16 SDPA 优于旧版 `npu_fusion_attention`（切换反慢 `+3.67%`）；`npu_block_sparse_attention` 须用 `TND + int8` 掩码（`BNSD` 静默错算），合规调用 `sp=0.5/0.7/0.8` 加速 `1.91× / 2.92× / 4.00×`；
-  - **Triton `tl.dot_scaled` 竞态坑与 `triton-ascend 3.6.0.post2` 谓词读坑**：`BM=128, multibuffer=True` 会触发 head 0 静默掉精（`33.0 dB`），收敛至 `BM=64` 并拆核恢复 `72.9–82.7 dB`；Cube↔Vector 经 GM 落盘使 Triton 量化 Attention 慢于 CANN BF16 SDPA，打穿须用 Ascend C。另据上游 `fla-org/flash-linear-attention#2294` 实证，`triton-ascend 3.6.0.post2` 在 950 上的 predicated masked-load 会丢弃 `other=0` 导致 `T%64!=0` 尾块读入脏内存出 `NaN`（`post3` 已修，部署包为 `post2` 时须显式归零或规避），且 GPU 宽 K-tile 在 `fused_recurrent` GDN 核易触发 `bishengir UB overflow`（须拆小 K tile）。
+  - **Triton `tl.dot_scaled` 竞态坑与 `triton-ascend 3.6.0.post2` 谓词读坑**：`BM=128, multibuffer=True` 会触发 head 0 静默掉精（`33.0 dB`），收敛至 `BM=64` 并拆核恢复 `72.9–82.7 dB`；Cube↔Vector 经 GM 落盘使 Triton 量化 Attention 慢于 CANN BF16 SDPA，打穿须用 Ascend C 或 950 专属 Python DSL **`CANNBot-DSL`（`cannbot-dsl 0.8.5`，CANN 9.3.0 随附）** 实现 `Fixpipe→UB` 直通。另据上游 `fla-org/flash-linear-attention#2294` 实证，`triton-ascend 3.6.0.post2` 在 950 上的 predicated masked-load 会丢弃 `other=0` 导致 `T%64!=0` 尾块读入脏内存出 `NaN`（`post3` 已修，部署包为 `post2` 时须显式归零或规避），且 GPU 宽 K-tile 在 `fused_recurrent` GDN 核易触发 `bishengir UB overflow`（须拆小 K tile）。
 - **全系 35 款 SKU 恒定 vs 可变架构约束（白皮书 / CANN 9.2–9.3 `.ini` 核验）**：
   - **架构代号与宏陷阱**：`NpuArch=3510`、`AIC_version=AIC-C-310`、`--npu-arch=dav-3510`、恒定 **`AIC : AIV = 1 : 2`**、Cube 最小分形 **`M0 = 16`**；编译器宏 `__NPU_ARCH__=3510`、`__CCE_AICORE__=310`、`__DAV_C310__=1`（**注意 `#if __CCE_AICORE__ == 310` 在 950 上为真，切勿误判为旧 310P！**）；
   - **跨 SKU 可变参数（严禁硬编码，`PRC-ARCH-002`）**：35 款 SKU（9 款 950PR + 26 款 950DT）中 AIC 核数横跨 **`4 / 8 / 28 / 32 / 36`**，主频存在 **`1650 MHz` 与 `1800 MHz` 双档**（PR 与 DT 均有两档），所有 Kernel 须运行时调 `PlatformAscendC::GetCoreNumAic()/GetCoreNumAiv()` 查询；
-  - **A5 新增关键算子通路与原生数值格式**：原生新增 **`L0C→UB` 直通**、**`UB→L1` 直通**、**RegBase 256 B VReg 双发 Vector**、**原生 SIMT（32 线程 Warp，≤2048 线程/核，直访 GM）**，支持 BF16 / FP16 / FP8 / **HiFloat8（`torch_npu.hifloat8`，38 档指数 `[-22, 15]`）** / MXFP8 / MXFP4；
+  - **A5 新增关键算子通路、寄存器配额与原生数值格式**：原生新增 **`L0C→UB` 直通**、**`UB→L1` 直通**、**`SSBuffer`（同 Block 内 AIC↔AIV 少量标量片上传输）**、**RegBase 256 B VReg 双发 Vector**（架构可见 **32 个 × 256 B 矢量数据寄存器 + 8 个 × 32 B 掩码寄存器 + 各 4 个 × 32 B 非对齐搬入/出寄存器**；OOO 物理重命名池 68 VReg / 32 PReg）、**原生 SIMT（32 线程 Warp，≤2048 线程/核，直访 GM）**，支持 BF16 / FP16 / FP8 / **HiFloat8（`torch_npu.hifloat8`，38 档指数 `[-22, 15]`）** / MXFP8 / MXFP4；
+  - **白皮书表 3-1 Roofline 防高估红线（`cannbot-dsl` 官方调优指南核验）**：表 3-1 标称总 TFLOPS 含 Cube+Vector 合计，纯矩阵乘 Roofline 须取**仅 Cube 峰值**（32 AIC 档仅 Cube 为 BF16 `432` / FP8 `865` / MXFP4 `1730` / TF32 `216 T`，若误用合计峰值会分别高估 **`+12.5% / +6.2% / +3.1% / +12.5%`**；36 AIC 档仅 Cube 为 `486 / 973 / 1946 / 243 T`）；
   - **ISA 缺口与 BF16 Cube 舍入边界**：`dav-3510` 屏蔽 `f8e4m3→f16` 指令、`f32→int8` 须经 `half`、FP16 Subnormal FTZ 最小正规数为 `6.10e-5`（`eps < 6.10e-5` 须升 FP32 计算防 `NaN`）；BF16 Cube 硬件 `mmad k=256` 物理拆 `2×128`，硬件舍入误差模型 $\sigma \approx 2.6\times 10^{-6}\sqrt{\lceil K/128\rceil}$（与实现 Bug 分离）；
   - **动态热降频特征（多机公开实证）**：持续满载触发温控降频（950DT 稳态约 **`-13.7%`**、950PR 约 **`-9.9%`**、跨 Session 漂移约 **`~5%`**），测速须同进程固定热身后 `A-B-A-B` 交替并同步读 `npu-smi info -t common` 负载 `curFreq`。
 
@@ -46,7 +48,8 @@ sources:
   - **L1 Buffer = `512 KB`（`524,288 B`）**：物理拆为 **两个独立 256 KB Bank**（`[0, 256 KB)` 与 `[256 KB, 512 KB)`，1R 2W 写优先，同 Bank 写会打断 MTE1/MMAD）；**超 `512 KB` 不报溢出错而是静默全挂 `507014`**；
   - **L0A / L0B = 各 `64 KB` + 各 `4 KB` MX Scale 缓冲**（匹配 64 KB MXFP4 = 131,072 个 4-bit 元素，按 Block-32 需 131,072 ÷ 32 = 4,096 B E8M0 scale）；
   - **L0C Accumulator = `256 KB`（32 Banks，2× A2/A3）**，支持 `256×256` FP32 单块或 `l0CStages=2` 双缓冲；
-  - **UB = `256 KB`（32 Banks，1,024 B stride）**：默认可用 `216–248 KB`（SIMT SharedMem 上限 `221,184 B` 超报 `EE1017`），加编译选项 `--cce-disable-vf-stack-reserved-ubuf` 可解锁满 `256 KB`；
+  - **UB = `256 KiB`（8 Bank Groups × 2 Banks × 16 KiB，每 Bank 4 个 8 B Subbanks；32 B 交织）**：组号 `(addr // 32) % 8`、组内 Bank `(addr // 256) % 2`、相隔 `512 B` 撞同 Bank，同 Group 两 Bank 可并行 `2R` 或 `1R+1W` 但 **`2W`（双写）同组必冲突**；默认 SIMD 可用 **`248 KiB`（`253,952 B` = 256 − 6 KiB VF 溢出栈 − 2 KiB Ascend C 接口预留）**，SIMT SharedMem 上限 `221,184 B`（超报 `EE1017`），手写 CCE 加 `--cce-disable-vf-stack-reserved-ubuf` 可解锁满 `256 KiB`；
+  - **Scalar DCache 共享行覆写约束**：各核拥有独立 Scalar DCache，跨核经 DCache 写同一 64 B Cache Line 不同字节时整行回写会互相覆盖，且核间同步不保证缓存可见性；须按行对齐配 `dcci`/`dci`，无法对齐则用 `load_bypass` / `store_bypass` 绕过 DCache；
   - **L2 Cache（跨 SKU 可变）**：`112 / 128 / 192 MiB`（随具体 SKU 与切分档位变化，严禁拿 camodel `[SIM_ONLY]` `l2_size` 外推真机）；
   - **GM 读带宽不对称（外部真机实测）**：`sgl-kernel-npu` 实测 Cube MTE2 读 GM 达 `0.655 TB/s`，而 AIV 直接读 GM 仅 `0.154 TB/s`（**相差 `4.25×`**），大权重 GEMV 禁甩给 AIV。
 - **多模态 DiT 常驻红利**：8 卡 SP=8 开启 MXFP4 UOS + BSA 后单卡 Alloc 压至 `42.03 GiB`（较 BF16 `-27.81 GiB`），叠加 50 层大文本编码器全常驻仍余 `>40 GiB`，文本编码提速 **`11.05×`**。
@@ -86,7 +89,7 @@ sources:
 ## 6. 关联实证案例与技术页
 - 实证案例（DiT 扩散）：[8×Ascend 950 DT 多模态音视频扩散 SP=8 全链路分步消融与近无损 MXFP8/INT8-PV Attention 复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md)
 - 实证案例（LLM/VLM 服务）：[Ascend 950DT 8 卡全栈优化、DEVICE_URMA PD 与 L2 DRAM 实证复盘](../../cases/2026-12-23-ascend-950dt-35b-a3b-full-stack-pd-urma-and-l2dram.md)
-- 跨生态架构审计：[Ascend 950 全生态源码与架构规范审计及四桶盘点](../../cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md) · [调研证据登记](../../raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md)
+- 跨生态架构审计：[Ascend 950 全生态源码与架构规范审计及四桶盘点](../../cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md) · [调研证据登记](../../raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md) · [CANNBot-DSL 0.8.5 调研笔记](../../raw/2026-12-23-inference-ascend950-cannbot-dsl-notes.md)
 - 关联技术页：[Ascend 950 微架构、五层 API/DSL 与排障规范](../inference/npu-ascend-950-kernel-architecture-and-dsl.md) · [Ascend 950 Attention / MoE / Vector 融合与训练反向模式](../inference/npu-ascend-950-attention-moe-and-fusion-patterns.md) · [Ascend 多平台低比特 GEMM 布局、动态 M 与整网收益边界](../inference/npu-ascend-w8a8-gemm-layout-and-dispatch.md) · [Ascend 稠密低比特 Attention、块稀疏与片上融合算子开发](../inference/npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md) · [Ascend 融合算子数值合同与异步生命周期边界](../inference/npu-ascend-operator-numerics-and-async-contracts.md) · [Ascend NPU 序列并行通信流水与显存治理](../inference/npu-ascend-sp-quanta2a-comm-overlap-and-memory.md) · [扩散链路的容量边界、条件缓存与测量归因](../inference/diffusion-capacity-and-measurement.md) · [Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md) · [昇腾 CANN 官方推理配方与工具链导览](../system/npu-ascend-official-ecosystem-and-agent-tooling.md)
 - 精确筛选命令：`python scripts/query_kb.py --chip 950`
 - 查无收益反例：`python scripts/query_kb.py --chip 950 --outcome no-gain`
