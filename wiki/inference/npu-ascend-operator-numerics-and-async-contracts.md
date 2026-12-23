@@ -69,6 +69,6 @@ sources:
 ## 实证与来源
 
 - 关联硬件卡：[Ascend 910B 硬件约束档案](../hardware/ascend-910b.md) · [Ascend 910C 硬件约束档案](../hardware/ascend-910c.md) · [Ascend 950 硬件约束档案](../hardware/ascend-950.md)
-- 关联技术页：[Ascend 910B 稠密 INT8-PV Attention 与 Ascend C 算子开发](npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md) · [Ascend NPU SP 量化 All-to-All 流水与显存治理](npu-ascend-sp-quanta2a-comm-overlap-and-memory.md) · [Ascend 三平台 W8A8 GEMM 布局与分派](npu-ascend-w8a8-gemm-layout-and-dispatch.md)
+- 关联技术页：[Ascend 910B 稠密 INT8-PV Attention 与 Ascend C 算子开发](npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md) · [Ascend NPU SP 量化 All-to-All 流水与显存治理](npu-ascend-sp-quanta2a-comm-overlap-and-memory.md) · [Ascend 三平台 W8A8 GEMM 布局与分派](npu-ascend-w8a8-gemm-layout-and-dispatch.md) · [Ascend 950 微架构、五层 API/DSL 与排障规范](npu-ascend-950-kernel-architecture-and-dsl.md) · [Ascend 950 Attention / MoE / Vector 融合与训练反向模式](npu-ascend-950-attention-moe-and-fusion-patterns.md)
 - 实证案例：[融合算子数值与消费者消融](../../cases/2026-12-11-ascend-operator-fusion-numerics-and-consumer-ablation.md) · [图捕获、目标布局与异步生命周期分层验收](../../cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md) · [8×Ascend 950 DT 多模态扩散 SP=8 消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md)
 - 脱敏证据摘要：[fusion 证据摘要](../../raw/2026-12-11-ascend-fusion-evidence.md) · [graph 证据摘要](../../raw/2026-12-11-ascend-graph-evidence.md)

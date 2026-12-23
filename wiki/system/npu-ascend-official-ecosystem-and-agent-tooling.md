@@ -10,11 +10,13 @@ model_arch: any
 hardware: "Ascend 910B / 910C (Atlas A3) / 950 系列 NPU"
 stack: "CANN / MindStudio (msprof) / vLLM-Ascend / CANNBot Ecosystem"
 status: seed
-updated: 2026-12-16
-tags: [ascend, cann, msprof, cann-recipes-infer, awesome-ascend-skills, cannbot, ecosystem]
+updated: 2026-12-23
+tags: [ascend, cann, msprof, cann-recipes-infer, cann-recipes-train, awesome-ascend-skills, cannbot, deepgemm, flashmla, ops-tilelang, catlass, ecosystem]
 sources:
   - cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-hybrid-opt.md
   - cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-r5-hybrid-opt.md
+  - cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md
+  - raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md
 ---
 
 # 昇腾 CANN 官方推理配方、Profiling 工具链与 Agent Skills 生态导览
@@ -37,6 +39,10 @@ sources:
 | **`cannbot-dsl`** | `https://gitcode.com/cann/cannbot-dsl` | 面向 Agent 友好的算子编程 DSL 与主流模型高性能算子样例 |
 | **`cann-bench`** | `https://gitcode.com/cann/cann-bench` | 算子生成与优化评测基准体系（Benchmark Harness 与真实 NPU 硬件合规约束） |
 | **`cannbot-sentry`** | `https://gitcode.com/cann/cannbot-sentry` | Agent 工作流执行的可观测性监控、质量审计与评测组件 |
+| **`asc-devkit` / `ops-tensor`（BLAZE）/ `ops-transformer` / `catlass` v2.3 / `cann-samples`** | `https://gitcode.com/cann/{asc-devkit,ops-tensor,ops-transformer,catlass,cann-samples}` | CANN 9.x 官方底层算子与模板仓群：`asc-devkit` 含五层 Ascend C API、`ops-tensor`（BLAZE）专攻 950 Cube/GMM/MX、`ops-transformer` 含 950 反向 `L0C→UB`、`catlass` Python `@tla.kernel`、`cann-samples` 含 4 篇 950 调优教程 |
+| **`ops-tilelang` / `tilelang-ascend` / `pypto-gym`** | `https://gitcode.com/cann/{ops-tilelang,pypto-gym}` · `https://github.com/tile-ai/tilelang-ascend` | 新一代 950 高性能算子 DSL（`ops-tilelang` 需 CANN `≥9.3.0`，含 MoE TopK 7-VReg 与 Sparse MLA；`pypto-gym` Pro 覆盖 950PR/DT） |
+| **`DeepGEMM-Ascend` / `FlashMLA` / `DeepEP-Ascend` / `DeepSelect` / `DeepJIT` / `DeepInfer`** | `https://github.com/deepseek-ai/{DeepGEMM-Ascend,FlashMLA,DeepEP-Ascend,DeepSelect,DeepJIT,DeepInfer}` | 950DT 生产级 FP8/FP4 GEMM/MegaMoE/URMA `Jetty`、稀疏 MLA、EP All-to-All、TopK、C++20/AICPU 运行时 JIT 与大规模推理实现 |
+| **`sgl-kernel-npu` / `AutoKernel 4P+4D` / `RedRSI-Serve` / `chitu` / `cann-recipes-train`** | GitHub 社区与 `gitcode.com/cann/cann-recipes-train` | `dav-3510` 原生 CCE 与 `507015` 排查指南、28C 950DT 补丁与灵衢 `1DMESH` 微基准、16×950DT 推理优化补丁、950 容器透传清单及 950 SuperPoD 低精预训练配方 |
 
 ## 多硬件与平台适配矩阵（Hardware Matrix）
 
@@ -44,7 +50,7 @@ sources:
 | :--- | :--- | :--- | :--- | :--- |
 | Ascend NPU (`910b`) | `msprof` + `cann-recipes-infer` + Ascend C 算子开发经验 | `verified`（`msprof` 实测路径） | 结合 `msprof` 跨卡时间轴与 PMU 定位稠密屋顶线与 `L0C`/UB 流水线问题 | 910B 专属标志（如 `DECODE_ONLY_MC2=1`）不可盲迁 910C A3 |
 | Ascend NPU (`910c` Atlas A3) | `torch_npu.profiler` / `msprof` 短窗口（如 `prof-r1`、`prof-r3`）+ `cann-recipes-infer` 参考对照 | `verified`（Profiler 实测路径） | `prof-r3` 清晰验证 `S6` 将稳态 Decode `WAIT%` 由 `66.7%` 压至 `3.35%`（`MegaMoe 40.29%`、`SuperKernel 22.52%`） | A3 与 A2 在 `HCCL_OP_EXPANSION_MODE`、MC2 通信与 `W8A8_NZ` 矩阵拐点上存在显著代际差异 |
-| Ascend NPU (`950`) | `cann-bench` / `cannbot-skills` / `recipes.vllm.ai` `a5_*` 预设 | `seed` | 面向新一代架构的算子评测与 `W4A8-MXFP` 参考配置 | 需待实际硬件实测补齐物理约束，禁止靠前代推导 |
+| Ascend NPU (`950`) | `cann-bench`（Season 2 60 算子）/ `cannbot-skills`（53 条 `PRC-*` + 20 条 SIMT Bug）/ `asc-devkit` / `ops-tensor`（BLAZE）/ `catlass` v2.3 / `ops-tilelang` / `DeepGEMM` / `FlashMLA` / `sgl-kernel-npu` / `npusim` / `recipes.vllm.ai` `a5_*` 预设 | `seed`（外部生态一手源码核验；本机已验项见 [ascend-950.md](../hardware/ascend-950.md)） | 覆盖 `dav-3510` 5 层 API、L1 双 Bank、`L0C→UB`/`UB→L1`、MXFP8/HiF8/MXFP4、灵衢 URMA 与 `W4A8-MXFP` 参考配置 | 外部生态倍率迁入本机须控热降频（950DT `-13.7%`）做同口径单变量复测；`cann/cannbot-corpus`（`KernelRelay`）调研时返回 HTTP 403 暂未开源；`pyasc` 尚未支持 950 |
 
 ## 何时别用与无收益场景（When NOT to use / No-Gain）
 
@@ -60,6 +66,6 @@ sources:
 - **必看指标**：`msprof` / `torch_npu.profiler` 中的 Device `WAIT%`、AI Core Cube/Vector 利用率、HCCL 非重叠墙钟占比及 Host API 下发间隙。
 
 ## 实证案例与关联条目
-- 关联硬件卡：[Ascend 910C 硬件约束档案](../hardware/ascend-910c.md) · [Ascend 910B 硬件约束档案](../hardware/ascend-910b.md)
-- 关联测量与算子页：[Ascend 性能测量、工具边界与重叠诊断反例](npu-performance-measurement-and-evidence.md) · [Ascend 910B 稠密 INT8-PV Attention 与 Ascend C 算子开发](../inference/npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md)
-- 正向与边界实证：[910C Round 1–4 消融复盘](../../cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-hybrid-opt.md) · [910C Round 5 消融复盘](../../cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-r5-hybrid-opt.md)
+- 关联硬件卡：[Ascend 910C 硬件约束档案](../hardware/ascend-910c.md) · [Ascend 910B 硬件约束档案](../hardware/ascend-910b.md) · [Ascend 950 硬件约束档案](../hardware/ascend-950.md)
+- 关联测量与算子页：[Ascend 性能测量、工具边界与重叠诊断反例](npu-performance-measurement-and-evidence.md) · [Ascend 910B 稠密 INT8-PV Attention 与 Ascend C 算子开发](../inference/npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md) · [Ascend 950 微架构、五层 API 与排障规范](../inference/npu-ascend-950-kernel-architecture-and-dsl.md) · [Ascend 950 Attention / MoE / Vector 融合与训练反向模式](../inference/npu-ascend-950-attention-moe-and-fusion-patterns.md)
+- 正向与边界实证：[910C Round 1–4 消融复盘](../../cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-hybrid-opt.md) · [910C Round 5 消融复盘](../../cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-r5-hybrid-opt.md) · [Ascend 950 全生态调研与四桶盘点](../../cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md) · [调研证据登记](../../raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md)

@@ -26,6 +26,7 @@ sources:
   - cases/2026-12-11-ascend-910b1-1p1d-decode-baseline-ablation.md
   - cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md
   - cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md
+  - cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md
   - cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md
 ---
 
@@ -113,3 +114,6 @@ GPU 用 Nsight Systems（`nsys`），昇腾 NPU 用 `msprof` / `torch_npu.profil
 | 换M/行位置或图复用后静默差异 | 检查完整有效token、原生投影舍入、Ready/Free和下一epoch重写 | [图与生命周期案例](../cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md) |
 | Cube busy高或MTE活动大却有差额 | 核对实际运算量、端点、同窗时钟与重叠；未定位差额保持未知 | [测量与证据](../wiki/system/npu-performance-measurement-and-evidence.md) |
 | load通过但模型首调用失败 | 在最终路径完成注册/身份预检，再执行代表性native launch | [工具边界案例](../cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md) |
+| **950 自定义算子挂死 `507014/507046`、或报 `507015/507035/169/334/EE1017`** | 挂死先查 **L1 是否超 `512 KB`**（静默死锁不报溢出）与 MIX 1:2 `Mode 4` 是否漏发 `id+16`；崩溃查 `SetSysWorkspaceForce`、`bisheng --npu-arch=dav-3510`、UB 32B 对齐/SIMT 偏移 `≥8192 B`、`Fixpipe` `quantPre`，用 `plog` 异常 PC + `tool-npu-objdump` + 独立 ACL demo `mssanitizer` 精确定位 | [Ascend 950 微架构与排障规范](../wiki/inference/npu-ascend-950-kernel-architecture-and-dsl.md) |
+| **950 BF16 GEMM 误差 `1e-6~1e-5` 调不动，或窄 M GEMV 卸载 AIV 后暴慢** | `1e-6~1e-5` 属 BF16 Cube 硬件舍入下界 $\sigma \approx 2.6\times 10^{-6}\sqrt{\lceil K/128\rceil}$，先与官方 `matmul` bit 对拍定性，勿走树状累加/Split-K/双链死路；窄 M 须打包 `G×S_q` 入 Cube `M0=16`，严禁把大权重 GEMV 甩给 AIV 读 GM（AIV 仅 `0.154` vs Cube `0.655 TB/s`，慢 `4.25×`） | [Ascend 950 Attention/MoE/融合模式](../wiki/inference/npu-ascend-950-attention-moe-and-fusion-patterns.md) |
+| **950 跨次测速波动 `5%–14%`，或 `mte2_ratio ≈ 1.0` 改大块预搬反慢 `28%–10×`** | 同进程固定热身后 `A-B-A-B` 交替测速并同步核对 `npu-smi info -t common` 负载 `curFreq`（控相对冷态/首轮频率的 950DT `-13.7%` / 950PR `-9.9%` 热降频）；多轴交错 Reduce 仅在碎读 `R1*dtypeSize ≤ 16 B` 才用大块预搬（中等 64 B burst 相对原路径反慢） | [Ascend 性能测量与工具边界](../wiki/system/npu-performance-measurement-and-evidence.md) |

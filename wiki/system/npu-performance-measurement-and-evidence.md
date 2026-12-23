@@ -3,22 +3,24 @@ title: "Ascend 性能测量、工具边界与重叠诊断反例"
 domain: system
 granularity: L2
 accelerator: npu
-chip: [910b, 910c]
+chip: [910b, 910c, 950]
 interconnect: [single-card, hccs]
 bottleneck: [compute, memory-bw, launch-bound, comm, memory-cap]
-model_arch: [diffusion, audio]
-hardware: "Ascend 910B系列与910C，已测范围见矩阵"
-stack: "Ascend C / PyTorch 2.10 / torch_npu / CANN9.1或9.2.1；各案例独立匹配"
+model_arch: [diffusion, audio, dense, moe]
+hardware: "Ascend 910B系列、910C 与 950（950PR/950DT），已测与外部参考范围见矩阵"
+stack: "Ascend C / PyTorch 2.10–2.13 / torch_npu / CANN 9.1–9.3 / msprof / npusim；各案例独立匹配"
 os_env: "Linux aarch64"
 status: verified
-updated: 2026-12-11
+updated: 2026-12-23
 sources:
   - cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md
+  - cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md
+  - raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md
 ---
 
 # Ascend 性能测量、工具边界与重叠诊断反例
 
-> 适用范围：本页 `verified` 仅限关联案例中 910B3 / 910C 的观测窗口与工具故障边界，跨硬件指标名与频率行为不可直接迁移。
+> 适用范围：本页 `verified` 仅限关联案例中 910B3 / 910C 的观测窗口与工具故障边界；下方 Ascend 950 补充分界来自 2026 官方工具链文档与公开真机调研（`hypothesis` / 待本机单变量复测），跨硬件指标名与频率行为不可直接迁移。
 
 ## 一句话结论
 
@@ -34,7 +36,8 @@ sources:
 |---|---|---|
 | 910B3 | 特定随机INT8窗口current低于rated且读到原因mask8 | 不转授真实模型、其他数据或其他设备；不自动通过改功率/频率获取结果 |
 | 910C | 一个窗口253正式点1850/1850MHz且原因0，另有同窗重叠消融 | 不将其他窗口的时钟或功耗带入当前利用率分母 |
-| 950/GPU | 指标名称、工具前端和报告格式不同 | 通用分层方法可参考，具体计数含义和性能不可迁移 |
+| 950 (`950PR / 950DT`, 公开调研 `hypothesis`) | 满载动态热降频（950DT 稳态降约 `-13.7%`、950PR `-9.9%`、跨 Session 漂移 `~5%`）；双档主频 `1650/1800 MHz`；`msprof --aic-metrics=PipeUtilization` 与 `npusim`（取代旧 `msopprof simulator`） | 对比前后算子必须同进程固定热身后 `A-B-A-B` 交替测速并并行采 `npu-smi info -t common` 负载 `curFreq`；camodel `[SIM_ONLY]` `l2_size`/周期参数严禁等同真机；多轴交错 Reduce 下 `mte2_ratio ≈ 1.0` 会误导（中等 64B burst 改大块预搬反慢 `28%–10×`） |
+| GPU | 指标名称、工具前端和报告格式不同 | 通用分层方法可参考，具体计数含义和性能不可迁移 |
 
 ## 计时与因果检查
 
@@ -50,6 +53,7 @@ sources:
 
 - **代理指标改善不等于端到端变快**：银行/资源冲突比例由 `22.18%` 降至 `18.64%`，但纯 task 与无 Event 同步 API 反而变慢（EXP-045）。
 - **重叠区间活动时长不是可回收尾部**：AIV Vector 活动约 `4.2 ms`，去除对应必要输出的诊断版 API 仅缩短约 `0.12 ms`（说明绝大部分已被重叠隐藏，EXP-326）；去掉中间 C0 退休同步的同库配对净差仅 `0.443 / 3.645 / 2.962 µs`，否决其解释约 `0.93 ms` 差额的主因假设（EXP-328）。
+- **Ascend 950 `mte2_ratio ≈ 1.0` 误导与未控热降频漂移（公开实证 `hypothesis`）**：多轴交错 Reduce（`ARAR...`）在中等 64 B burst 场景即使 `mte2_ratio ≈ 1.0`，改大块预搬反慢 `28%–10×`（仅 `R1*dtypeSize ≤ 16 B` 碎读病态获益）；950DT `-13.7%` / 950PR `-9.9%` 稳态热降频与跨 Session `~5%` 漂移会完全淹没常规微优化，且 `npusim`/camodel `[SIM_ONLY]` 私有参数不可替代真机标定。
 
 ### 负优化与副作用
 
@@ -61,7 +65,7 @@ sources:
 
 ## 实证与来源
 
-- 关联硬件卡：[Ascend 910B 硬件约束档案](../hardware/ascend-910b.md) · [Ascend 910C 硬件约束档案](../hardware/ascend-910c.md)
-- 关联排查与容量页：[推理延迟与吞吐排查决策树](../../playbooks/inference-triage.md) · [Host CPU、内存与 OS 排查决策树](../../playbooks/host-os-triage.md) · [扩散链路的容量边界与测量归因](../inference/diffusion-capacity-and-measurement.md) · [昇腾官方生态与 Agent 工具链导览](npu-ascend-official-ecosystem-and-agent-tooling.md)
-- 实证案例：[Ascend 性能测量、工具边界与重叠诊断反例](../../cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md)
-- 脱敏证据摘要：[measurement 证据摘要](../../raw/2026-12-11-ascend-measurement-evidence.md)
+- 关联硬件卡：[Ascend 910B 硬件约束档案](../hardware/ascend-910b.md) · [Ascend 910C 硬件约束档案](../hardware/ascend-910c.md) · [Ascend 950 硬件约束档案](../hardware/ascend-950.md)
+- 关联排查与容量页：[推理延迟与吞吐排查决策树](../../playbooks/inference-triage.md) · [Host CPU、内存与 OS 排查决策树](../../playbooks/host-os-triage.md) · [扩散链路的容量边界与测量归因](../inference/diffusion-capacity-and-measurement.md) · [昇腾官方生态与 Agent 工具链导览](npu-ascend-official-ecosystem-and-agent-tooling.md) · [Ascend 950 微架构、五层 API 与排障规范](../inference/npu-ascend-950-kernel-architecture-and-dsl.md)
+- 实证案例：[Ascend 性能测量、工具边界与重叠诊断反例](../../cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md) · [Ascend 950 全生态调研与四桶盘点](../../cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md)
+- 脱敏证据摘要：[measurement 证据摘要](../../raw/2026-12-11-ascend-measurement-evidence.md) · [Ascend 950 调研证据登记](../../raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md)

@@ -20,6 +20,7 @@ sources:
   - cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md
   - cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md
   - cases/2026-12-23-datalake-3000gpu-ray-controlplane-and-backpressure.md
+  - cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md
 ---
 
 # Host CPU、内存、NUMA 与操作系统瓶颈排查决策树
@@ -48,6 +49,7 @@ sources:
 | **百节点级离线集群 Head 临时 SQLite Checkpoint 日志随轮次变慢，或 `/dev/shm` 多进程缓存写速跌破 `1 GiB/s`** | 查临时盘 SQLite 是否默认 rollback journal + `4 MiB` cache；查 `/dev/shm` 写盘是否把 `posix_fallocate` / 同步拷贝包在全局 `flock(LOCK_EX)` 内 | **SQLite 小缓存与同步日志在 5M+ 行时退化 / `/dev/shm` 全局锁串行化 IO（`io-bound` / `os-sched`）** | 可重建临时盘 SQLite 启用 `WAL + synchronous=OFF + 128 MiB cache`（保留事务回滚，375 节点 5.625M 行实测尾窗 `2.65→1.20 s` / `2.21×`、总计 `-49.3%`）；`/dev/shm` 改 `<0.1 ms` 租约 + 异步 Pinned Ring（`-97.3%`）。见 [Ray Data 调度与背压治理](../wiki/data-pipeline/ray-data-scheduling-and-backpressure.md) 与 [64 卡全非 4K 零损视频管线消融](../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md) |
 | **每步第一个归约慢，后续同形状归约正常** | 对齐各 rank 到达时刻，运行时初始化后用 `taskset -apc <pid>` 读取各线程核集 | 可能是 Host 发射偏斜，先排除解图与推理线程重叠 | 分别核查 Sidecar、Worker、EngineCore 和容器配额，见[鲲鹏 920](../wiki/hardware/cpu-arm64-kunpeng.md) |
 | **分布式共享文件系统（NFS/SFS）热重启停顿 20–25 min、百节点 Head 报 FD 耗尽，或原生 C++ 对象存储 SDK 多线程偶发 `SIGABRT` / 子进程孤儿残留** | `py-spy` + `/proc/<pid>/io` 查共享盘 SQLite 是否执行高频随机 `json_each JOIN`、核对 `open_fds` 与连接池上限、查碎片扫描线程数与 `PR_SET_PDEATHSIG` / `killpg` 清理 | **共享盘随机 B-tree 页读延迟放大 / 无界 SQLite 连接池耗尽 FD / 原生 C++ 对象存储 SDK 嵌套线程不安全（`io-bound` / `os-sched`）** | 共享盘查重改单遍顺序扫描进内存紧凑 `uint64` 数组 + `64 MiB` cache（6.6M×3.1M 行实测 **`1.358 s`** 消 `20–25 min` 停顿）；Head 锁 8 连接池 + 256 线程上限；原生 C++ 对象存储 SDK 碎片扫描锁单线程 `workers=1`；常驻 spawner 线程设 `PR_SET_PDEATHSIG` + 无条件 `killpg` 清进程组。见 [千卡 DataLake 控制面治理](../wiki/data-pipeline/distributed-datalake-controlplane-and-io-governance.md) 与 [复盘案例](../cases/2026-12-23-datalake-3000gpu-ray-controlplane-and-backpressure.md) |
+| **Ascend 950 容器启动报 `507033 (TsdOpen failed)`，或 8 卡双 4-NPU 域 HCCL 建链报 `EI0006`** | 核查容器 `/dev/ub*` 灵衢设备节点、`--cap-add` 权限与是否残留旧 `/dev/devmm_svm`；跑 `npu-smi info -t topo` 查是否拆为 `0–3`/`4–7` 双域并核对 `HCCL_NPU_SOCKET_PORT_RANGE` | **沿用 910B 容器模板漏挂 950 灵衢设备节点 / 双 4-NPU UB 域与 `HCCL_NPU_SOCKET_PORT_RANGE=auto` 冲突（`os-sched` / `comm`）** | 补全挂载 `/dev/{ubcore,uburma,ubagg,ummu,hisi_soc_cache_mgmt}` + `--cap-add=IPC_LOCK/SYS_NICE/SYS_RESOURCE` 并移除 `/dev/devmm_svm`；双 4-NPU 域务必执行 `unset HCCL_NPU_SOCKET_PORT_RANGE`。见 [Ascend 950 硬件约束档案](../wiki/hardware/ascend-950.md) 与 [Ascend 950 全生态审计案例](../cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md) |
 
 ## 2. 二分排查步骤
 
@@ -74,6 +76,7 @@ sources:
 - **把分布式共享盘当本地 NVMe 跑 SQLite 随机 JOIN，或在多线程子进程中无保护调用原生 C++ 对象存储 SDK**：在共享文件系统上跑 805 次 `json_each JOIN` 实测拖停 1,000 卡热重启 `20–25 min`，无界连接池在 275 节点直接打爆 Head FD；而原生 C++ 对象存储 SDK 在嵌套多线程碎片扫描下触发 `SIGABRT`，须改为顺序加载进内存紧凑索引、严格连接池上限与默认单线程碎片扫描（详见 [千卡 DataLake 控制面治理](../wiki/data-pipeline/distributed-datalake-controlplane-and-io-governance.md)）。
 
 - **只验证绑核配置文件**。运行时可能重设 Worker 亲和性。对照各线程实际核集、迁移次数和首块分布，用单变量复测隔离效果。见[910B1 图文 1P1D](../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md)。
+- **沿用 Ascend 910B 容器模板（`/dev/devmm_svm`）启动 Ascend 950，或在双 4-NPU UB 域误设 `HCCL_NPU_SOCKET_PORT_RANGE=auto`**：950 漏挂灵衢设备节点 `/dev/{ubcore,uburma,ubagg,ummu,hisi_soc_cache_mgmt}` 或缺 `IPC_LOCK/SYS_NICE/SYS_RESOURCE` 权限会直接触发 `507033 (TsdOpen failed)`；双 4-NPU 域（`0–3`/`4–7`）保留 `auto` 端口范围会触发 `EI0006` 建链失败，须移除旧 `/dev/devmm_svm` 补齐灵衢挂载并 `unset HCCL_NPU_SOCKET_PORT_RANGE`（详见 [Ascend 950 硬件约束档案](../wiki/hardware/ascend-950.md)）。
 
 ## 4. 常驻多模态模型：Host 与设备内存的二分
 
