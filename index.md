@@ -25,6 +25,7 @@
 | [Ascend 910C 硬件约束档案](wiki/hardware/ascend-910c.md) | NPU | `910c` | `single-card` / HCCS / RoCE（Atlas A3 实测 `HCCL_OP_EXPANSION_MODE` 分界、`MC2=3+MB=4096` `early_eos` 根因与 `MB=2048`/`DECODE_ONLY_MC2=1` 修复、Hybrid `ITL P99` 物理硬底、SuperKernel 桶裁剪、GDN 16-slot 环、`W8A8_NZ` 分界、`WAIT% 3.35%`、`1P+1D` PD 与 CANN 9.2.1 局部 W8A8/频率观测） | `verified` |
 | [Ascend 950 硬件约束档案](wiki/hardware/ascend-950.md) | NPU | `950` | `single-card` / HCCS / RoCE（950 DT `Ascend950DT_9582` 实测 96 GiB / 32 AIC+64 AIV、硬件禁 `FRACTAL_NZ` 走 ND、MXFP4 UOS `3.70×` / INT8 `1.91×` / `npu_bsa` `TND+int8`、`npu_fa` 负例、`triton-ascend 3.6` `tl.dot_scaled` `BM=128` 竞态与 GM 墙、PyTorch 2.13 空值兜底） | `verified` |
 | [NVIDIA RTX 5090 硬件约束档案](wiki/hardware/nvidia-5090.md) | GPU | `5090` | 单卡 / PCIe（无 NVLink，32GB，实测 `sm_120` 精度、混合 vs 纯 NVDEC 分档拐点、H.264 Max-DPB 复用与 AV1 OBU 5 边界） | `verified` |
+| [鲲鹏 920 多 NUMA 宿主机](wiki/hardware/cpu-arm64-kunpeng.md) | CPU | `arm64`, `kunpeng` | 8 NUMA，核查图像进程与解码线程实际核集、首归约偏斜 | `seed` |
 | [Intel x86_64 Family 6 Model 173（264 vCPU Host）](wiki/hardware/cpu-x86-intel-f6m173.md) | CPU | `x86`, `intel-f6m173` | 单卡 / PCIe / 6 NUMA，区分可见 CPU、240/260 cgroup 配额与 KVM `numa_node=-1` 禁盲绑边界 | `seed` |
 | [Intel Xeon Platinum 8378C 容器 Worker 约束档案](wiki/hardware/cpu-x86-xeon-8378c.md) | CPU | `x86`, `xeon-8378c` | 单 Worker 60 vCPU / 110 GiB 容器实测，物理 NUMA 待测 | `seed` |
 | [Intel Iris Xe QSV 媒体路径](wiki/hardware/intel-iris-xe.md) | GPU | `iris-xe` | 核显单设备，Windows | `seed` |
@@ -45,7 +46,7 @@
 ## L2 框架与执行调度级（中粒度：批处理、图捕获、并发预取）
 
 ### 推理优化（Inference · L2）
-- [Ascend 910B vLLM-Ascend 1P1D 解码全图捕获、MTP 档位与 HCCS 调优](wiki/inference/npu-ascend-vllm-pd-decode-graph-and-hccs.md) — `verified`（单变量与联合组合分列） · `chip: 910b, 910c, arm64` · MTP `B×(1+k)` 捕获档位消 Eager 悬崖、`PIECEWISE → FULL_DECODE_ONLY` 单变量降 TPOT `-82.1%`（`105.5→18.84 ms`）、1P1D D 端关 APC 0% 复用验真、910C 双机 `1P1D/3P1D`（`ITL P99` 降 6×）与 `AIV`/`AI_CPU` 边界，及 `TASK_QUEUE_ENABLE=2` 图捕获冲突反例。
+- [Ascend 910B vLLM-Ascend 1P1D 解码全图捕获、MTP 档位与 HCCS 调优](wiki/inference/npu-ascend-vllm-pd-decode-graph-and-hccs.md) — `verified`（单变量与联合组合分列） · `chip: 910b, 910c, arm64` · MTP `B×(1+k)` 捕获档位消 Eager 悬崖、`PIECEWISE → FULL_DECODE_ONLY` 单变量降 TPOT `-82.1%`（`105.5→18.84 ms`）、1P1D D 端关 APC 0% 复用验真、910C 双机 `1P1D/3P1D`（`ITL P99` 降 6×）与 `AIV`/`AI_CPU` 边界，及 `TASK_QUEUE_ENABLE=2` 图捕获冲突反例。 补充 910B1 多模态首字直出、首步图与 MTP 末位接受率。
 - [Ascend NPU 序列并行量化 All-to-All 流水、异步队列限流与显存治理](wiki/inference/npu-ascend-sp-quanta2a-comm-overlap-and-memory.md) — `verified` · `chip: 910b, 950, arm64` · Scale 尾部打包消 2,000 次 A2A、`(2,3,2)` 三段流水、SDMA vs AIV、静态池 `lag=0` / 回退 `lag>=1` 防双池 OOM、LRU 池与按序列/容量分级常驻（含 950 DT 96 GiB 全常驻 `11.05×` 与 `phaa=7` 胜 `phaa=2` 省 `5.37 GiB`）、纯 CPU 噪声重叠（含次流争抢 `12.4×` 与 `O`-INT8 无收益反例）。
 - [扩散链路的容量边界、条件缓存与测量归因](wiki/inference/diffusion-capacity-and-measurement.md) — `verified`限指定单变量/Profiler证据 · `chip: 5090, 910b, 910c, 950` · SP前OOM、FP16存储、组件/整网分母、真实累加策略、编码前 Latent vs 有损 H.264 随机噪声伪 RGB-PSNR 塌陷分界与请求排空；联合配方只留L4。
 - [语音解码常驻的启动检查、缓存边界与批次稳定性](wiki/inference/resident-decoding-and-batch-stability.md) — `verified` · `chip: 5090, x86, intel-f6m173` · vLLM 常驻服务启动期健康检查（热态检查 `10.8→0.03 s`）、分区编码缓存清理、编译缓存同键漂移、`batch_invariant` 权衡与低余量 OOM 退避反例。
@@ -77,7 +78,7 @@
 ## Host CPU、内存、OS 内核与底层原理（`wiki/system/` & `wiki/concepts/`）
 
 ### Host CPU / 内存 / OS 内核 / 工具（`wiki/system/`）
-- [ARM64 与多核容器 cgroup NUMA 绑核、跨算子 `/dev/shm` 像素缓存与 GPU 逐位 LUT 预处理](wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) — `seed` · `chip: arm64, kunpeng, x86` · 容器 `cpuset > cpu.max` 唯一核封顶消 CFS 限流、8 位 PCI 域 NUMA 兼容解析、跨 venv ABI 自检统一 `/dev/shm` RGB 缓存、GPU 256-LUT 卸载、`chunk_size >= 2 × batch_size` 预取对齐与防队列倒置、多算子完工极差收敛与进程内异步早发布削尾，及 ONNX `HEURISTIC` vs `DEFAULT` 反例。
+- [ARM64 与多核容器 cgroup NUMA 绑核、跨算子 `/dev/shm` 像素缓存与 GPU 逐位 LUT 预处理](wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) — `seed` · `chip: arm64, kunpeng, x86, 910b` · 容器 `cpuset > cpu.max` 唯一核封顶消 CFS 限流、8 位 PCI 域 NUMA 兼容解析、跨 venv ABI 自检统一 `/dev/shm` RGB 缓存、GPU 256-LUT 卸载、`chunk_size >= 2 × batch_size` 预取对齐与防队列倒置、多算子完工极差收敛与进程内异步早发布削尾，及 ONNX `HEURISTIC` vs `DEFAULT` 反例。 补充鲲鹏 920 与 910B1 的同机 P/D 线程亲和性核对。
 - [Ascend 性能测量、工具边界与重叠诊断反例](wiki/system/npu-performance-measurement-and-evidence.md) — `verified` · `chip: 910b, 910c` · `Event.elapsed_time` 计时污染、910B3 `1600/1800 MHz` vs 910C `1850 MHz` 频率口径、Cube busy ≠ 有效算力、AIV 重叠消融反例与工具静默 `0` 样本故障。
 - [Linux 音视频推理的本地运行时与原生 CPU 准备](wiki/system/os-local-runtime-and-native-preprocessing.md) — `verified` · `chip: 5090, x86, intel-f6m173` · 隔离 PRoot 系统调用跟踪开销（`27.48→8.52 s`）、轻量解析延迟导入框架（`25.6→0.2 s`）与单纯依赖本地化/降并发无收益边界。
 - [昇腾 CANN 官方推理配方、Profiling 工具链与 Agent Skills 生态导览](wiki/system/npu-ascend-official-ecosystem-and-agent-tooling.md) — `seed` · `chip: 910b, 910c, 950` · 梳理 `cann-recipes-infer`、`awesome-ascend-skills`、`Ascend/msprof` 与 CANNBot 仓群（`cannbot-skills`/`cannbot`/`cannbot-knowledge`/`cannbot-dsl`/`cann-bench`/`cannbot-sentry`）分工与跨代迁移边界。

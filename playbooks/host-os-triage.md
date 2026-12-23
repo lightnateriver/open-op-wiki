@@ -7,7 +7,7 @@ chip: [x86, arm64, kunpeng, any]
 interconnect: [numa, pcie, any]
 bottleneck: [cpu-bound, numa-remote, os-sched, memory-cap, io-bound]
 status: seed
-updated: 2026-12-22
+updated: 2026-12-23
 tags: [playbook, triage, cpu, memory, numa, linux, os]
 sources:
   - cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md
@@ -18,6 +18,7 @@ sources:
   - cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-hybrid-opt.md
   - cases/2026-12-16-35b-a3b-moe-gdn-three-track-production-serving.md
   - cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md
+  - cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md
 ---
 
 # Host CPU、内存、NUMA 与操作系统瓶颈排查决策树
@@ -44,6 +45,7 @@ sources:
 | **容器按宿主机可见核数绑核后反而显著变慢，`cpu.stat` 飙升大量限流或 NUMA 查询失效** | 对比 `/sys/fs/cgroup/cpu.max`（或 `cpu.cfs_quota_us`）与 `os.sched_getaffinity(0)`、检查 `throttled_usec` 及 `nvidia-smi` 8 位 PCI 域前缀（`0000xxxx:`） | **`cpuset > cpu.max` CFS 配额冲撞 / 8 位 PCI 域解析失败致跨 NUMA（`os-sched` / `numa-remote`）** | 全容器唯一绑核并集严格封顶至 `<= N_quota` 并按本地 NUMA 切分；查 sysfs NUMA 时兼容截去 8 位 PCI 域前 4 位 `0000`。见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) |
 | **多机同配置同负载吞吐掉速明显，但 `nr_throttled=0` 且 `governor=performance`** | 对比各物理节点跑等量样本的总 CPU-s（`cpu.stat usage_usec`）及单阶段 CPU 耗时 | **集群个别物理节点单核/内存性能劣化木桶（`cpu-bound`）** | 先核对各机总 CPU-s 是否出现单机显著偏高的劣化节点，避免把单机物理硬件木桶误诊为多机通信/架构扩展墙；见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) |
 | **百节点级离线集群 Head 临时 SQLite Checkpoint 日志随轮次变慢，或 `/dev/shm` 多进程缓存写速跌破 `1 GiB/s`** | 查临时盘 SQLite 是否默认 rollback journal + `4 MiB` cache；查 `/dev/shm` 写盘是否把 `posix_fallocate` / 同步拷贝包在全局 `flock(LOCK_EX)` 内 | **SQLite 小缓存与同步日志在 5M+ 行时退化 / `/dev/shm` 全局锁串行化 IO（`io-bound` / `os-sched`）** | 可重建临时盘 SQLite 启用 `WAL + synchronous=OFF + 128 MiB cache`（保留事务回滚，375 节点 5.625M 行实测尾窗 `2.65→1.20 s` / `2.21×`、总计 `-49.3%`）；`/dev/shm` 改 `<0.1 ms` 租约 + 异步 Pinned Ring（`-97.3%`）。见 [Ray Data 调度与背压治理](../wiki/data-pipeline/ray-data-scheduling-and-backpressure.md) 与 [64 卡全非 4K 零损视频管线消融](../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md) |
+| **每步第一个归约慢，后续同形状归约正常** | 对齐各 rank 到达时刻，运行时初始化后用 `taskset -apc <pid>` 读取各线程核集 | 可能是 Host 发射偏斜，先排除解图与推理线程重叠 | 分别核查 Sidecar、Worker、EngineCore 和容器配额，见[鲲鹏 920](../wiki/hardware/cpu-arm64-kunpeng.md) |
 
 ## 2. 二分排查步骤
 
@@ -67,6 +69,8 @@ sources:
 - **混淆任务账面内存预留与容器真实 cgroup 工作集，或忽略 `tmpfs` 扣减容器内存**：实测曾出现 184 个任务就绪、容器实际工作集仅 `31 GiB`（预算 `88 GiB`），却因共享阶段重复估算导致账面仅余 `0.46 GiB` 阻塞 `97%` 空槽；同时 `tmpfs` 暂存实占会直接计入容器 cgroup 内存限额（详见 [CPU 槽位调度与准入诊断](../wiki/data-pipeline/cpu-video-qc-slot-scheduling.md) 与 [Xeon 8378C 档案](../wiki/hardware/cpu-x86-xeon-8378c.md)）。
 - **直接拿 `os.sched_getaffinity(0)` 绑核而不读 `cpu.max`，或在排查多机掉速前不比对各机总 CPU-s**：在 `cpuset` 暴露核数大于 `cpu.max` 的容器里按可见核绑核会触发严重 CFS 限流；而多机同负载掉速时若未先比对单机总 CPU-s，极易把单台物理劣化慢节点误诊为分布式扩展墙（详见 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md)）。
 - **在 KVM 虚拟 PCI 桥隐藏 NUMA（`numa_node=-1` / `PIX`）的多卡机上盲做静态 Socket 绑核**：实测双 Socket x86 KVM 客户机将 8 张 GPU 暴露于同一虚拟 PCI 桥（`CPU Affinity=0-263`），客户机不可知底层物理 PCIe Root 与双 Socket 的真实映射；未先经双向 H2D 带宽探针证实前严禁按卡号均分盲绑（详见 [Intel x86_64 Family 6 Model 173 档案](../wiki/hardware/cpu-x86-intel-f6m173.md) 与 [64 卡全非 4K 零损视频管线消融](../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md)）。
+
+- **只验证绑核配置文件**。运行时可能重设 Worker 亲和性。对照各线程实际核集、迁移次数和首块分布，用单变量复测隔离效果。见[910B1 图文 1P1D](../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md)。
 
 ## 4. 常驻多模态模型：Host 与设备内存的二分
 

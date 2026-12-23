@@ -11,13 +11,14 @@ hardware: "8× Ascend 910B1 (64 GiB, HCCS) / 2–4× Ascend 910C (Atlas A3, HCCS
 stack: "vLLM 0.34.0 / vLLM-Ascend 0.34.0rc1 / CANN 9.3.0 / torch_npu 2.10.0.post7"
 os_env: "Linux ARM64 容器"
 status: verified
-updated: 2026-12-16
-tags: [vllm-ascend, 910b, 910c, aclgraph, full-decode-only, mtp, pd-disaggregation, hccs, apc, task-queue]
+updated: 2026-12-23
+tags: [vllm-ascend, 910b, 910c, aclgraph, full-decode-only, mtp, pd-disaggregation, hccs, apc, task-queue, wave710, qsa, first-token]
 sources:
   - cases/2026-12-11-ascend-910b1-1p1d-decode-baseline-ablation.md
   - cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-r5-hybrid-opt.md
   - cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-r6-hybrid-opt.md
   - cases/2026-12-16-35b-a3b-moe-gdn-three-track-production-serving.md
+  - cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md
 ---
 
 # Ascend 910B vLLM-Ascend 1P1D 解码全图捕获、MTP 档位与 HCCS 调优
@@ -46,15 +47,29 @@ sources:
    - 核对拓扑为机内 HCCS 后，**移除启动脚本中强制导出的 `HCCL_INTRA_ROCE_ENABLE=1`**（仅保留跨实例 P→D KV 传输走 RoCE）；
    - 在 `B2` 之上打包启用 `HCCL_OP_EXPANSION_MODE=AIV` + `VLLM_USE_FASTOKENS=1` + `weight_nz_mode=2` + `multistream_engram_overlap=true` 后，`16K×C32` TPOT 再降 **`-8.5% ~ -12.3%`**（`18.84 → 17.23 / 16.53 ms`，吞吐 `1,429–1,504 tok/s`）。**归因边界**：这 5 项为联合实测，其中纯 `HCCL_AIV + HCCS` 与 `weight_nz_mode=2 / Engram / FASTOKENS` 的各自独立贡献尚未单变量拆分，迁移时须逐项复测。
 
+### 场景分界（条件 A vs 条件 B）
+
+- **条件 A，长文本解码**。上面的 MTP3 例按 token 桶覆盖有效批，针对 Decode 单变量切全图。共享长前缀时另查 P 端 APC。
+- **条件 B，910B1 多模态 1P1D**。vLLM 0.34.0 V2，35B-A3B W4A8，约 14K 输入、16 图、C1/C16，双端关闭前缀缓存。`decode_cudagraph_capture_request_sizes` 按请求数设置，另核对 K+1 和首步 qlen=1 的实际捕获。示例中首步漏图为 39.41 ms，全图参考约 13.5 ms。不要将 token 的上限直接填到请求数字段。
+- **首字交付单变量**。同一 C++ 代理、同一首 token，等待 D 和直接转发 P 的 C1 TTFT 分别为 542.84 和 424.23 ms，但 E2E 仅差 33.49 ms。TTFT、首块等待和整段耗时须同时保留。见[消融与微基准](../../raw/2026-12-23-inference-910b1-wave710-evidence.md)。
+
 ## 多硬件与平台适配矩阵（Hardware Matrix）
 
 | 平台 / 芯片 | 对应实现或关键开关 | 实证状态 | 典型收益与拐点 | 平台特有坑点 / 无收益边界 |
 | :--- | :--- | :--- | :--- | :--- |
-| Ascend 910B1 (`910b`, 64 GiB, 机内 HCCS, CANN 9.3) | `FULL_DECODE_ONLY-[1..128]` + D 端 `--no-enable-prefix-caching`（单变量）；叠加 HCCS/AIV + `weight_nz_mode=2` + Engram + FASTOKENS（联合改动） | `verified`（单变量与组合分列） | `FULL_DECODE_ONLY` 单变量降 TPOT `-74.7% ~ -85.9%`（`16K×C32`: `105.5→18.84 ms`）；叠加联合组合后 `16K–224K` 达 `8.2–18.5 ms`（相对 `PIECEWISE-32` 降 `5.0×–11.7×`） | **`TASK_QUEUE_ENABLE=2` 与 PTA Graph Capture 冲突**（必锁 `1`）；机内 HCCS 误开 `HCCL_INTRA_ROCE_ENABLE=1` 压制 TP 通信；长上下文满 HBM 下并发收缩（`32→16`）使 TPOT 反微降至 `13.5 ms` |
+| Ascend 910B1 (`910b`, 64 GiB, 机内 HCCS, CANN 9.3) | `FULL_DECODE_ONLY-[1..128]` + D 端 `--no-enable-prefix-caching`（单变量）；叠加 HCCS/AIV + `weight_nz_mode=2` + Engram + FASTOKENS（联合改动） | `verified`（单变量与组合分列） | `FULL_DECODE_ONLY` 单变量降 TPOT `-74.7% ~ -85.9%`（`16K×C32`: `105.5→18.84 ms`）；叠加联合组合后 `16K–224K` 达 `8.2–18.5 ms`（相对 `PIECEWISE-32` 降 `5.0×–11.7×`） | **`TASK_QUEUE_ENABLE=2` 与 PTA Graph Capture 冲突**（必锁 `1`）；机内 HCCS 误开 `HCCL_INTRA_ROCE_ENABLE=1` 压制 TP 通信；长上下文满 HBM 下并发收缩（`32→16`）使 TPOT 反微降至 `13.5 ms`。16 图场景另查首步 qlen=1、草稿逐位接受率和候选集。独立图、并流、剪枝和小归约均有反例，见[多模态 1P1D 实测](../../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md) |
 | Ascend 910C (`910c`, Atlas A3) | Hybrid：`DP2xTP1+EP2` + `MTP=1` + `MB=2048` + `SuperKernel` 裁剪桶 + `enable_fused_mc2=3`；PD：`1P1D / 3P1D` + Mooncake（`ASCEND_ENABLE_USE_FABRIC_MEM=1`） | `verified`（双机 192/320 vCPU 同集复核） | `1P1D`（`MBT=8192`）将 `1.0 QPS ITL P99` 压降 **6×** 至 `33.7–34.4 ms`（`stall_200ms=0%`）；`3P1D_4die` 在 `4.0 QPS` 全点 PASS（`528.8 tok/s`）；Hybrid `MB=2048` 为帕累托最优，`<200 ms ITL P99` 必切 PD | 废弃 `cudagraph_capture_sizes` 静默截断 `decode_cudagraph_capture_request_sizes`；Hybrid `C=16` 下 `MTP=2/3` 退化（`ITL P99 +56%`），PD 下 `MTP=3` 劣于 `MTP=2`；`HCCL_OP_EXPANSION_MODE` 仅支持 `AI_CPU \| AIV`（`MC2=3+MTP1` 选 `AIV`）；`MC2=3+MB=4096` 诱发 `early_eos` |
 | NVIDIA GPU (`h100 / 5090`) | vLLM `FULL_DECODE_ONLY` CUDA Graph + `cudagraph_capture_sizes` 覆盖 `B×(1+k)` | `hypothesis`（通用公式可迁移，收益幅度待各卡实测） | MTP 档位公式与 D 端关 APC 逻辑跨硬件成立 | GPU 无 `HCCL_*` / `weight_nz_mode` / `TASK_QUEUE_ENABLE` 参数；扩 `PIECEWISE` 而不覆盖 `FULL` 档位时需实测核验命中 |
 
 ## 何时别用与无收益场景（When NOT to use / No-Gain）
+
+### 多模态路径的无明显收益与回退（条件 B）
+
+以下均限条件 B。联合试验用于识别风险，单项因果和跨版本收益未确认。逐项对照见[多模态 1P1D 实测](../../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md)及[消融与微基准](../../raw/2026-12-23-inference-910b1-wave710-evidence.md)。
+
+- **图与缓冲**。确认补丁确实导入、首步与稳态均命中，核对分片所有权、异步写回及捕图工作区。14208 桶溢出时 C16 TTFT 从 5986.8 升到 8297.3 ms。静态 ViT 试验 C1 TPOT 从 9.72 升到 15.05 ms/token。独立 QSA 图先漏捕，后捕获仍多约 9.8 ms 设备时间。占位批也须检查槽映射越界。
+- **通信与小核**。先比较最慢 rank 和回退路径。双卡探针 29.9 对 53.4 ms，等行不保证等时。独立小归约 P2P 8.41 µs 慢于 AIV HCCL 7.29 µs，不能据此否定与 HC 合并的路径。P2P 单独撤回和整组撤回曾出现不同的融合回退。过大突发、Host 争用与小矩阵量化的对照见上方案例。
+- **草稿与精度**。K=4 时第四位仅约 2.6% 被接受，C1 TPOT 7.48→7.88 ms/token。剪枝组合通过冒烟但全量 MME 仅 1755.73，低于 1905.8。D 端缩小候选出现错误 token，P 端短提示通过不能证明长文本等价。多请求 QSA 并流出现精度波动，限新单请求分支并复查多请求回退。
 
 ### 负优化与冲突场景（Regression / Pitfalls）
 - **`TASK_QUEUE_ENABLE=2` 与 NPU Graph Capture 冲突（实测回滚）**：在 `torch_npu 2.10.0.post7 + CANN 9.3.0 + FULL_DECODE_ONLY` 环境下开启 `TASK_QUEUE_ENABLE=2` 直接导致 Graph 捕获失败，必须保持 `TASK_QUEUE_ENABLE=1`（另在 910B3 非全图动态分配路径上，该开关还会引发 PyTorch 缓存池饿死 `NPUWorkspaceAllocator` OOM，见 [Ascend 910B 硬件档案](../hardware/ascend-910b.md)）。

@@ -2,18 +2,19 @@
 title: "ARM64 与多核容器 cgroup NUMA 绑核、跨算子 /dev/shm 像素缓存与 GPU 逐位 LUT 预处理"
 domain: system
 granularity: L2
-accelerator: [cpu, gpu]
-chip: [arm64, kunpeng, x86]
+accelerator: [cpu, gpu, npu]
+chip: [arm64, kunpeng, x86, 910b]
 interconnect: [numa, nvlink, pcie]
 bottleneck: [os-sched, numa-remote, cpu-bound, io-bound]
-model_arch: [vlm, dense, data-only]
-hardware: "多 Socket ARM64 / x86_64 容器宿主机 + 多卡加速节点（具体核数配比与收益须在目标环境实测）"
-stack: "Linux cgroup v1/v2 + Python / Pillow (libjpeg) + PyTorch 2.x + ONNX Runtime GPU"
-os_env: "Linux 容器（cgroup cpu.max / cpu.cfs_quota_us 与 cpuset 暴露核数不一致场景）"
+model_arch: [vlm, dense, data-only, moe]
+hardware: "多 Socket ARM64 / x86_64 容器宿主机 + 多卡加速节点（具体核数配比与收益须在目标环境实测） / 鲲鹏 920 + 8×910B1"
+stack: "Linux cgroup v1/v2 + Python / Pillow (libjpeg) + PyTorch 2.x + ONNX Runtime GPU / vLLM 0.34.0 + vLLM-Ascend"
+os_env: "Linux 容器（cgroup cpu.max / cpu.cfs_quota_us 与 cpuset 暴露核数不一致场景） / 鲲鹏 Linux ARM64 容器，配额未记录"
 status: seed
-updated: 2026-12-21
+updated: 2026-12-23
 tags: [arm64, x86, numa, cgroup, cfs-throttling, shm-cache, gpu-lut, pillow, onnxruntime, queue-scheduling, prefetch]
-sources: []
+sources:
+  - cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md
 ---
 
 # ARM64 与多核容器 cgroup NUMA 绑核、跨算子 /dev/shm 像素缓存与 GPU 逐位 LUT 预处理
@@ -32,7 +33,7 @@ sources: []
 
 | 平台 / 芯片 | 对应实现或关键开关 | 实证状态 | 典型机制与适用点 | 平台特有坑点 / 无收益边界 |
 | :--- | :--- | :--- | :--- | :--- |
-| ARM64 多 Socket 容器（如鲲鹏等 `arm64 / kunpeng`） | 先读 `cpu.max` 算出 `N_quota`，按本地 NUMA 切分唯一核；兼容 8 位 PCI 域解析；统一 `/dev/shm` 缓存 + 异步预处理 | `hypothesis` | 多 Socket/多 NUMA 架构下严格控制 `<= N_quota` 与本地 NUMA 亲和收益最显著 | 仅按 `os.sched_getaffinity(0)` 绑核极易撞穿 `cpu.max` 触发严重 CFS 限流；鲲鹏 + 昇腾 NPU 需按 `npu-smi` 拓扑做亲和映射 |
+| ARM64 多 Socket 容器（如鲲鹏等 `arm64 / kunpeng`） | 先读 `cpu.max` 算出 `N_quota`，按本地 NUMA 切分唯一核；兼容 8 位 PCI 域解析；统一 `/dev/shm` 缓存 + 异步预处理 | `hypothesis` | 多 Socket/多 NUMA 架构下严格控制 `<= N_quota` 与本地 NUMA 亲和收益最显著 | 仅按 `os.sched_getaffinity(0)` 绑核极易撞穿 `cpu.max` 触发严重 CFS 限流；鲲鹏 + 昇腾 NPU 需按 `npu-smi` 拓扑做亲和映射。910B1 实测首归约偏斜与核集重叠，绑核净收益待拆测，见[多模态 1P1D 实测](../../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md) |
 | x86_64 容器（如 Xeon / Intel） | 同样须读 `cpu.max` / `cpu.cfs_quota_us` 而非 `lscpu`；NUMA 绑核 + `/dev/shm` 共享 + GPU 256-LUT | `hypothesis` | 限流治理、缓存共享、预取对齐与队列防倒置完全通用（另见 [Intel 264 vCPU 档案](../hardware/cpu-x86-intel-f6m173.md) 与 [本地运行时与原生 CPU 准备](os-local-runtime-and-native-preprocessing.md)） | 需核对 `tmpfs` 计入 cgroup 内存限额（见 [Xeon 8378C 档案](../hardware/cpu-x86-xeon-8378c.md)）及不同 `libjpeg-turbo` SIMD 路径的逐位一致性 |
 
 ## 核心优化机制
@@ -60,10 +61,14 @@ sources: []
 - **单算子独立运行（非多算子共享同一图像集）**：写入 `/dev/shm` 缓存本身存在序列化与内存写入开销，仅在消费同一原始图像的算子数 `>= 2` 时才具备净收益。
 - **跨环境解码库主版本或色度上采样算法不一致时强行合并共享缓存**：不同 `libjpeg` 版本或 OpenCV vs Pillow 解码会引入 ±1~2 像素级差异并放大下游分类/OCR 漂移；未通过真实样本全量 SHA-256 逐位核对时严禁合并缓存键。
 
+- **鲲鹏 920 + 8×910B1，Linux ARM64，vLLM 0.34.0，35B-A3B 图文约 14K，C1/C16**。Worker 逐层 QSA 准备迁入 C++ 后，同轮 C1 TTFT 425.02→424.60 ms，C16 4677.85→4684.28 ms，未见稳定改善。先查是否减少了设备工作或暴露的 Host 等待，再扩大移植范围。见[消融与微基准](../../raw/2026-12-23-inference-910b1-wave710-evidence.md)。
+
 ### 负优化与副作用（Regression / Pitfalls）
 - **忽略容器 `cpu.max` 按宿主机物理核数绑核**：触发严重 CFS 限流与上下文切换抖动，端到端反慢且整机 CPU 消耗虚涨。
 - **ONNX Runtime GPU 变长卷积搜索误切 `DEFAULT`**：在变长卷积场景下会退化为保守低效实现，推理耗时显著恶化；优先测试并锁定 `HEURISTIC`。
 - **单 Socket 核超售或盲目叠加同卡 ONNX/推理会话数**：过度超售本地 Socket 核或单卡并行塞入过多重模型/ONNX 会话会引发核争抢、SM/显存带宽争抢与上下文切换退化，应按总 GPU-s 做重算子独占卡 + 余卡对称均衡。
+
+- **同机 P/D 共用 CPU**。上述图文负载将解图移入 API 进程后，联合试验 C1 TTFT 503.95→533.1 ms，出现线程竞争。后续四卡跟踪显示每步首归约 0.47–3.16 ms，其余约 9–10 µs。即使已配置绑核，运行时仍可能重设亲和性。核对图像进程、各 Worker 和 EngineCore 实际掩码与首次到达差，不能直接归因于 HCCS 带宽。见[鲲鹏档案](../hardware/cpu-arm64-kunpeng.md)与[多模态 1P1D 实测](../../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md)。
 
 ## 关键配置与落地要点
 - 绑核模块必须优先读取 `/sys/fs/cgroup/cpu.max`（v2）或 `cpu.cfs_quota_us`（v1）计算有效配额 `N_quota`，强制校验 `len(set().union(*slot_cores)) <= N_quota`。
