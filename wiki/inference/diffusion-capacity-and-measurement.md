@@ -3,15 +3,15 @@ title: "扩散链路的容量边界、条件缓存与测量归因"
 domain: inference
 granularity: L2
 accelerator: [gpu, npu]
-chip: [5090, 910b, 910c]
+chip: [5090, 910b, 910c, 950]
 interconnect: [pcie, hccs]
 bottleneck: [compute, comm, memory-cap, launch-bound]
 model_arch: [diffusion, vlm, audio]
-hardware: "4/8x RTX 5090；4/8x Ascend 910B/910C，具体子型号见正文"
-stack: "CUDA侧 PyTorch 2.12.0+cu130 / Triton 3.7 / SageAttention 2.2；NPU侧 torch-npu 2.10.0.post4/post7 / CANN 9.1–9.2.1"
+hardware: "4/8x RTX 5090；4/8x Ascend 910B/910C/950 DT，具体子型号见正文"
+stack: "CUDA侧 PyTorch 2.12.0+cu130 / Triton 3.7 / SageAttention 2.2；NPU侧 torch-npu 2.10–2.13 / CANN 9.1–9.3.0.P253"
 os_env: "Linux；内核、容器与Host型号不作跨环境推断"
 status: verified
-updated: 2026-12-11
+updated: 2026-12-23
 sources:
   - cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md
   - raw/2026-12-08-diffusion-evidence-register.json
@@ -20,6 +20,7 @@ sources:
   - cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md
   - cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md
   - cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md
+  - cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md
 ---
 
 # 扩散链路的容量边界、条件缓存与测量归因
@@ -40,6 +41,7 @@ sources:
 |---|---|---|
 | `5090` | 32GB容量下视觉SP前OOM现场；组件并行数值/单步诊断；同精度GEMM逐层检查 | 单图/五图与9张极端纵图不是同容量；局部打包/选型快而整步不足1%；重叠需额外峰值预算 |
 | `910b` | 910B1共享FP16存储配对、910B3三VAE组件/VC组合与40组全形状压力矩阵实证 | B1/B2/B3标签必须独立；旧阶段清理下35项完成不认证新请求末清理策略；50步2K Veda单样本无稳定E2E收益、Spark同queue回退，详见下文；910B3下须区分`TASK_QUEUE_ENABLE=2`静态池`lag=0`与动态回退`lag>=1`防`NPUWorkspaceAllocator` OOM，常规负载（`<=146K`）全常驻而超长满载（`146K–234K`）卸载大文本编码器，超`262,144` tokens触发UB回退（详见[NPU SP队列与显存治理](npu-ascend-sp-quanta2a-comm-overlap-and-memory.md)）；CUDA算法结论不迁移 |
+| `950` | 8×Ascend 950 DT（96 GiB，CANN `9.3.0.P253`）SP=8 768p 20-step 确定性随机权重分步消融（17 组） | **测量分界**：Tiles VAE 跳过 `FRACTAL_NZ` 走 ND 实测提速 **`10.34×`**（`10.679→1.033 s`），但因后端内部走 H.264 `CRF=10` 压缩随机噪声致 `video_rgb` PSNR 虚跌至 `28.14 dB`（编码前 Latent 逐位一致 `78.89 dB`）；确定性随机权重仅用于算子时延/显存/相对 BF16 数值对拍，不可替代真实权重感知画质与块稀疏上限签核；96 GiB HBM 下低比特 DiT + 50L 文本编码器全常驻峰仅 `51.72/54.95 GiB` |
 
 ## 单变量与Profiler证据
 
@@ -91,9 +93,10 @@ CPU master、锁页副本是Host预算；H2D变快不保证进程PSS同步降低
 3. 同shape预热后排空编码/哈希，检查模型与CPU master身份/加载计数、表切换数及allocated/PSS。首次触达/不同shape/新表增长与持续增长分开；短矩阵不证明长期无泄露。
 4. 顺序保留失败和未执行记录；schema/脚本故障不算数值失败；技术、抽帧、人工口型/听音分列。一次正式请求不能冒充p50/p99。
 5. 退出核对完整进程树、各卡计算PID、Host CPU master释放及驱动基线；外部任务存在时不作全机归零断言，不清理他人任务。
+6. **区分编码前 Latent 对拍与有损视频封装（含确定性随机权重边界）**：在跨 VAE 后端切换（如 legacy → 内置 H.264 `CRF=10` 封装的 Tiles 后端）或采用确定性随机权重拉起新硬件基准时，高频随机噪声经 H.264 有损压缩后 `video_rgb` PSNR 可虚跌至 `~28 dB`（950 DT 实证编码前 Video/Audio Latent 与前一步完全逐位一致 `78.8939 / 70.7453 dB`）。跨后端数值验证必以编码前 `float64` Latent PSNR/CosSim 为第一口径；随机权重仅签核时延、显存与相对 BF16 数值一致度，感知画质与稀疏度上限必在真实权重就位后独立复核。
 
 ## 来源与关联
 
-- [完整案例、四桶和数据来源](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)：S06/S12/S14/R21–R25/R35/R46；以及 910B3/910C 实证 [8×910B3 全链路消融](../../cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md) · [Ascend 三平台 W8A8 GEMM 边界](../../cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md) · [Ascend 图捕获与异步生命周期验收](../../cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md)。
+- [完整案例、四桶和数据来源](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)：S06/S12/S14/R21–R25/R35/R46；以及 910B3/910C/950 DT 实证 [8×910B3 全链路消融](../../cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md) · [Ascend 三平台 W8A8 GEMM 边界](../../cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md) · [Ascend 图捕获与异步生命周期验收](../../cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md) · [8×Ascend 950 DT 多模态扩散 SP=8 消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md)。
 - [通信和分片输出](diffusion-packed-communication-and-sharded-output.md)；[NPU SP 队列限流与显存治理](npu-ascend-sp-quanta2a-comm-overlap-and-memory.md)；[Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md)；[Blackwell精度权衡](gpu-blackwell-precision-and-vlm-quant-tradeoffs.md)；[常驻语音解码与低余量 OOM 退避](resident-decoding-and-batch-stability.md)。
-- [推理L0](../../playbooks/inference-triage.md)；[Host L0](../../playbooks/host-os-triage.md)；[5090硬件](../hardware/nvidia-5090.md)；[910B硬件](../hardware/ascend-910b.md)；[910C硬件](../hardware/ascend-910c.md)。
+- [推理L0](../../playbooks/inference-triage.md)；[Host L0](../../playbooks/host-os-triage.md)；[5090硬件](../hardware/nvidia-5090.md)；[910B硬件](../hardware/ascend-910b.md)；[910C硬件](../hardware/ascend-910c.md)；[950硬件](../hardware/ascend-950.md)。

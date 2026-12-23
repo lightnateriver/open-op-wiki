@@ -3,19 +3,20 @@ title: "Ascend NPU 序列并行量化 All-to-All 流水、异步队列限流与�
 domain: inference
 granularity: L2
 accelerator: [npu, cpu]
-chip: [910b, arm64]
+chip: [910b, 950, arm64]
 interconnect: [hccs]
 bottleneck: [comm, launch-bound, memory-cap, cpu-bound]
 model_arch: [diffusion, audio, vlm]
-hardware: "8x Ascend 910B3 (64 GiB HBM/card, HCCS) + ARM64 Linux Host"
-stack: "PyTorch 2.10.0 + torch_npu 2.10.0.post4 + CANN 9.1.0 + HCCL"
-os_env: "Linux aarch64 (containerized, TASK_QUEUE_ENABLE=2, expandable_segments:True)"
+hardware: "8x Ascend 910B3 (64 GiB HBM/card, HCCS) + ARM64 Linux Host；8x Ascend 950 DT (Ascend950DT_9582, 96 GiB HBM/card, HCCS)"
+stack: "910B3: PyTorch 2.10.0 + torch_npu 2.10.0.post4 + CANN 9.1.0 + HCCL；950 DT: PyTorch 2.13.0 + torch_npu 2.13.0.post1 + CANN 9.3.0.P253 + HCCL"
+os_env: "Linux aarch64 (910B3: containerized, TASK_QUEUE_ENABLE=2, expandable_segments:True)；Linux (950 DT: containerized)"
 status: verified
-updated: 2026-12-09
-tags: [910b, hccs, hccl, all-to-all, sequence-parallel, sdma, task-queue, memory-pool, overlap, residency, diffusion]
+updated: 2026-12-23
+tags: [910b, 950, 950dt, hccs, hccl, all-to-all, sequence-parallel, sdma, task-queue, memory-pool, overlap, residency, diffusion]
 sources:
   - cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md
   - cases/2026-12-09-ascend-910b3-dit-roofline-and-no-gain-attempts.md
+  - cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md
 ---
 
 # Ascend NPU 序列并行量化 All-to-All 流水、异步队列限流与显存治理
@@ -26,14 +27,15 @@ sources:
 ## 适用前提（When to use）
 - **主导瓶颈**：多卡序列并行（SP=8）下 `hcom_alltoall` 暴露通信高（`comm`）、高频小算子/隐式同步造成 Host 下发空隙（`launch-bound`），或多形状在线常驻服务面临双池显存碎片与 OOM 风险（`memory-cap`）。
 - **模型与负载特征**：长序列多头 Attention（如 56 头分摊到 8 卡每卡 7 头、`S=10K–234K`）、含多子模型（50L VLM 文本编码器 + DiT + Video/Audio VAE）的在线常驻推理服务。
-- **生效前置条件**：机内 HCCS 高速域互联、单卡 64 GiB 级 HBM，且开启 `TASK_QUEUE_ENABLE=2` 与 `expandable_segments:True`。
+- **生效前置条件**：机内 HCCS 高速域互联；条件 A（910B3 64 GiB 级 HBM）需配合 `TASK_QUEUE_ENABLE=2`、`expandable_segments:True` 与按序列分级常驻；条件 B（Ascend 950 DT 96 GiB HBM）叠加低比特量化后可直接全常驻 50L 文本编码器，且 SP 头分段宜选细粒度 `phaa_num=7`。
 
 ## 多硬件与平台适配矩阵（Hardware Matrix）
 
 | 平台 / 芯片 | 对应实现或关键开关 | 实证状态 | 典型收益与拐点 | 平台特有坑点 / 无收益边界 |
 | :--- | :--- | :--- | :--- | :--- |
 | Ascend 910B3 (`910b`, 8× HCCS `392 GB/s`) | 先 INT8 量化 Q/K + Scale 尾打包 + `(2,3,2)` 3 段头切分 + 默认 **SDMA** + 静态池 `lag=0` / 回退 `lag>=1` + LRU 池（`max=2`）+ 分级常驻（`full-res` vs `no-text`）+ 纯 CPU 线程重叠 | `verified` | Scale 打包单次 A2A `-0.134 ms` & HBM `-1.06 GiB`；`(5,2)→(2,3,2)` 暴露 `K0` `33.7→15.2 ms/step`（E2E `-0.33 s`）；请求缓存压 `Free` `22–30→1.5–2.8 ms/step`（`-0.40 s`）；静态池 `lag=0` `-0.076 s`；CPU 噪声预采样 `-0.152 s`（bit-exact）；分级常驻支撑 24+12+4 全矩阵 0 OOM | **`O` 输出 INT8 压缩仅省 `-0.025 s`**（HCCS 非线速瓶颈）；`HCCL AIV` 争抢 Text AIV（`+0.205 s`）；动态路径用 `lag=0` 致显存 `+6–15.4 GiB` + 耗时翻倍 + 跨请求 OOM `SIGABRT`；单卡次流并发 Audio/Video VAE 致 Audio 慢 `12.4×`；多帧视频参考触发 VAE 空间批编码 OOM |
-| Ascend 910C / 950 (`910c / 950`, HCCS / RoCE) | 同类 QuantA2A 流水、双池队列限流与分级常驻原则 | `hypothesis` | HCCS 带宽与核配比不同，头切分段数、常驻阈值与 TDP 切分需实测重标 | 跨机/弱互联 RoCE 下 `O` INT8 压缩可能由 `no-gain` 转为正收益，须实测 |
+| Ascend 910C (`910c`, HCCS / RoCE) | 同类 QuantA2A 流水、双池队列限流与分级常驻原则 | `hypothesis` | HCCS 带宽与核配比不同，头切分段数、常驻阈值与 TDP 切分需实测重标 | 跨机/弱互联 RoCE 下 `O` INT8 压缩可能由 `no-gain` 转为正收益，须实测 |
+| Ascend 950 DT (`950`, 96 GiB HBM, 8× HCCS, CANN `9.3.0.P253`) | 细粒度 SP 头分段 `phaa_num=7` + `HCCL_OP_EXPANSION_MODE=AI_CPU` + 设备端同步 + 96 GiB 文本编码器全常驻 | `verified`（`phaa=7 vs 2` 与文本编码器常驻为单变量） | `phaa_num=7` 相对无重叠 `S1_2` DiT 降 `-0.69%`（`-10.30 ms/step`）、E2E 降 `-2.01%`；文本编码器常驻令 `text_encode_s` **`1.635 → 0.148 s`（`11.05×`）**、E2E 再降 `-6.75%`（`+9.68 GiB` Alloc，峰 `51.72/54.95 GiB` 在 96 GiB HBM 下余量充裕） | 粗粒度 `phaa_num=2` 相对 `phaa_num=7` DiT 反慢 `+5.93 ms/step` 且峰值 Reserved 显存暴涨 **`+5.37 GiB`**（`77.31 → 82.69 GiB`）；PyTorch 2.13 初始化须兜底 `get_device_capability() -> None` |
 | NVIDIA GPU (`h100` NVLink vs `5090` PCIe) | Ring/Ulysses SP + NCCL + CUDA Stream + Allocator（5090 见 [扩散 packed 通信](diffusion-packed-communication-and-sharded-output.md)） | `hypothesis` | 无 `TASK_QUEUE_ENABLE=2` 与独立 `NPUWorkspaceAllocator` 双池机制；5090 纯 PCIe 下通信瓶颈形态不同于 HCCS | 仅“按静态/动态池分离限流”“多形状池设 LRU”“纯 CPU 重叠替代满载次流”为跨平台通用原则 |
 
 ## 核心优化机制（单变量与 Profiler 实证）
@@ -48,8 +50,8 @@ sources:
 
 ### 3. 多形状有界 LRU 缓冲池 + 按序列长度分级子模型常驻
 - 多分辨率/多时长服务中，静态 A2A 通信缓冲池若按 shape 无限驻留会缓慢泄漏显存；改为**有界 LRU（默认 `max=2`）** 后，25 个异形连续请求池占用稳定锁在 `0.23–1.05 GiB`。
-- **分级常驻（条件 A 短中序列 vs 条件 B 满载长序列）**：
-  - **条件 A（常规负载，`S_real <= ~146K`）**：将 50L VLM 文本编码器、Video VAE 编解码器与 Audio VAE 全常驻 NPU（`full-res`），彻底消除 `leaf_level` CPU offload 的 83.6% H2D 空等（Text 编码 `3.965 → ~1.0 s`，相对初始 `3.965 s` 提速 `~4×`），同时请求尾在 `reserved < 54 GiB` 时跳过无效 `gc.collect + empty_cache`（释放 `1.20–2.18 s → 0.001 s`）。
+- **分级常驻（条件 A 短中序列 / 96 GiB 大显存卡 vs 条件 B 64 GiB 满载长序列）**：
+  - **条件 A（常规负载 `S_real <= ~146K`，或 96 GiB Ascend 950 DT 叠加低比特量化后显存余量 `>40 GiB`）**：将 50L VLM 文本编码器、Video VAE 编解码器与 Audio VAE 全常驻 NPU（`full-res`），彻底消除 `leaf_level` CPU offload 的 83.6% H2D 空等（910B3 Text 编码 `3.965 → ~1.0 s` 约 `4×`；950 DT SP=8 单变量实测 Text 编码 **`1.635 → 0.148 s` / `11.05×`**，`+9.68 GiB` Alloc 后峰仅 `51.72 / 54.95 GiB`），同时请求尾在 `reserved < 54 GiB` 时跳过无效 `gc.collect + empty_cache`（释放 `1.20–2.18 s → 0.001 s`）。
   - **条件 B（9 图 / 12 参考多模态满载或 `S_real >= ~100K–234K` 高显存负载）**：仅卸载 50L VLM 文本编码器（`no-text-resident` 或 `auto`，释放 `~8.5 GiB/卡`），保留 DiT 与 VAE 常驻，即可在 64 GiB 910B3 上 0 OOM 跑通 `9img 15s`（`175K` tokens，峰 `61.92 GiB`）与 `12-ref 5s`（`163K` tokens，峰 `59.52 GiB`）等全满载负载。
 - **单帧限定空间批编码守卫**：参考图 VAE 空间 tile 批编码（`B=4`）可将单图/多图 Ref 编码压减 `-0.71 s`，但输入含多帧参考视频（`T > 1`）时激活按帧数线性膨胀会触发 OOM，必须显式限制仅在 `T == 1`（静态图）路径启用。
 
@@ -63,6 +65,7 @@ sources:
 - **在 HCCS 域内（`392 GB/s`）对 Attention 输出 `O` 做 INT8 All-to-All 压缩**：虽砍掉 `-48.44%` 传输字节，但 20 步 DiT 仅省 **`-0.025 s`** 且带来 `-0.73 dB` 画质下降（主瓶颈已转为尾段同步而非线速）。关联实证：[910B3 屋顶线与无收益复盘](../../cases/2026-12-09-ascend-910b3-dit-roofline-and-no-gain-attempts.md)。
 - **拆分 `to_out` 矩阵重叠最后一段 `O2` All-to-All**：拆分为 `(O0+O1)@W[0:5] + O2@W[5:7]` 后 DiT 仅 `-0.065 s`（落入测试波动），拆矩阵降效抵消了通信重叠收益。
 - **在 INT8-PV 提速后二次重调节点非均匀序列切分**：端到端 `45.947 → 45.951 s`（`+0.004 s`），无净提速；跨机通用部署直接采用均分即可省 `1.06 GiB` 显存。
+- **Ascend 950 DT SP=8 用过粗头分段（`phaa_num=2` 对比 `phaa_num=7`）**：在 `HCCL_OP_EXPANSION_MODE=AI_CPU` 下，`phaa_num=2` 相对 `phaa_num=7` DiT 中位反慢 `+5.93 ms/step`（`1344.53 → 1350.46 ms`）且峰值 Reserved 显存暴涨 **`+5.37 GiB`**（`77.31 → 82.69 GiB`），粗分段既削弱重叠又放大缓冲峰值。关联实证：[8×Ascend 950 DT 多模态扩散 SP=8 消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md)。
 
 ### 负优化与副作用（Regression / Pitfalls）
 - **单卡满载下用次流并发 Audio VAE 与 Video VAE 解码**：共享 910B3 AI Core 引发剧烈算力争抢，实测 Audio 解码由 `0.13 → 1.61 s`（恶化 **`12.4×`**）、Video VAE 由 `2.86 → 3.15 s`，E2E 反慢 `+0.057 s`。
@@ -75,8 +78,8 @@ sources:
 - **回归清单**：覆盖 `1-step` 全边界连续服务（不同分辨率、5s–15s、静态图/视频/音频参考、T2VA/I2VA/FL2VA），确保动态回退路径、LRU 淘汰与多帧守卫无回归。
 
 ## 实证案例与关联条目
-- 关联硬件卡：[Ascend 910B 硬件约束档案](../hardware/ascend-910b.md)
+- 关联硬件卡：[Ascend 910B 硬件约束档案](../hardware/ascend-910b.md) · [Ascend 950 硬件约束档案](../hardware/ascend-950.md)
 - 关联算子页：[Ascend 910B 稠密 INT8-PV Attention、全形状泛化与 Ascend C 算子开发](npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md) · [Ascend 融合算子数值合同与异步生命周期边界](npu-ascend-operator-numerics-and-async-contracts.md) · [Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md)
 - 关联跨硬件扩散页：[扩散链路的容量边界、条件缓存与测量归因](diffusion-capacity-and-measurement.md) · [扩散模型 packed 通信对齐与分片输出](diffusion-packed-communication-and-sharded-output.md)
 - L0 排查树：[推理延迟与吞吐排查决策树](../../playbooks/inference-triage.md) · [Host CPU/内存/NUMA/OS 排查决策树](../../playbooks/host-os-triage.md)
-- 实证案例：[8×Ascend 910B3 多模态音视频扩散推理全链路消融与全形状泛化复盘](../../cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md) · [8×Ascend 910B3 长序列稠密扩散屋顶线与无收益/回滚尝试复盘](../../cases/2026-12-09-ascend-910b3-dit-roofline-and-no-gain-attempts.md)
+- 实证案例：[8×Ascend 910B3 多模态音视频扩散推理全链路消融与全形状泛化复盘](../../cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md) · [8×Ascend 910B3 长序列稠密扩散屋顶线与无收益/回滚尝试复盘](../../cases/2026-12-09-ascend-910b3-dit-roofline-and-no-gain-attempts.md) · [8×Ascend 950 DT 多模态扩散 SP=8 消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md)

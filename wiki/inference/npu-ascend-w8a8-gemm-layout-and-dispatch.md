@@ -3,30 +3,31 @@ title: "Ascend 三平台 W8A8 GEMM 的布局、动态 M 与整网收益边界"
 domain: inference
 granularity: L3
 accelerator: npu
-chip: [910b, 910c]
+chip: [910b, 910c, 950]
 interconnect: [single-card, hccs]
 bottleneck: [compute, memory-bw, launch-bound, comm, memory-cap]
 model_arch: [diffusion, audio]
-hardware: "Ascend 910B系列与910C，已测范围见矩阵"
-stack: "Ascend C / PyTorch 2.10 / torch_npu / CANN9.1或9.2.1；各案例独立匹配"
-os_env: "Linux aarch64"
+hardware: "Ascend 910B系列、910C 与 950 DT（Ascend950DT_9582），已测范围见矩阵"
+stack: "Ascend C / PyTorch 2.10–2.13 / torch_npu / CANN 9.1、9.2.1 或 9.3.0.P253；各案例独立匹配"
+os_env: "Linux aarch64 (910B/910C) / Linux (950 DT)"
 status: verified
-updated: 2026-12-11
+updated: 2026-12-23
 sources:
   - cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md
+  - cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md
 ---
 
 # Ascend 三平台 W8A8 GEMM 的布局、动态 M 与整网收益边界
 
-> 适用范围：本页 `verified` 仅限关联案例中 910B1 / 910B3 / 910C 已测五类 N/K 与固定合同范围，未测形状与跨架构迁移按 `hypothesis` 处理。
+> 适用范围：本页 `verified` 仅限关联案例中 910B1 / 910B3 / 910C 已测五类 N/K 静态 NZ 合同范围，以及 **Ascend 950 DT（`Ascend950DT_9582`，CANN `9.3.0.P253`）原生 ND 低比特（INT8 / MXFP8 / MXFP4 UOS）单层与 SP=8 确定性随机权重实测范围**；未测形状与跨架构迁移按 `hypothesis` 处理。
 
 ## 一句话结论
 
-静态NZ权重、动态M与几何分派可以改善匹配Ascend W8A8投影，但准备成本、额外权重存储、缓存所有权和真实消费者决定整网是否受益。
+静态NZ权重、动态M与几何分派可以改善匹配Ascend 910B/910C W8A8投影，但准备成本、额外权重存储、缓存所有权和真实消费者决定整网是否受益；在 Ascend 950 DT（硬件强制 ND、禁用 `FRACTAL_NZ`）上，则须跳过 NZ 转换直接走原生 ND 低比特（INT8 / MXFP8 / MXFP4 UOS）。
 
 ## 适用前提（When to use）
 
-INT8 ND输入、静态INT8 NZ权重、FP32通道与token scale，INT32累加后保持两次独立FP32乘法与BF16 RINT。具体五类N/K见案例；动态M支持不代表任意N/K或MoE grouped GEMM性能保证。
+INT8 ND输入、静态INT8 NZ权重、FP32通道与token scale，INT32累加后保持两次独立FP32乘法与BF16 RINT（条件 A：910B/910C）。具体五类N/K见案例；动态M支持不代表任意N/K或MoE grouped GEMM性能保证。条件 B（Ascend 950 DT）无需静态 NZ，直接走原生 ND 低比特与 3D `(N, ceil(K/64), 2)` uint8 scale，详见下方场景分界。
 
 ## 多硬件差异与适配矩阵（Hardware Matrix）
 
@@ -35,7 +36,8 @@ INT8 ND输入、静态INT8 NZ权重、FP32通道与token scale，INT32累加后�
 | 910B1 | 32实际输入API回放、8个完整模型格 | 模型降时范围含-0.49%，不能声称全正 |
 | 910B3 | 32实际输入API回放、8个完整模型格 | 模型降时范围含-1.98%；新stage布局有M负区域 |
 | 910C | 28实际输入API回放、7个完整模型格 | 另一最大例未完成；CANN9.2.1/post7库不跨ABI使用 |
-| 950/GPU | 本页无直接实测资格 | 布局、容量、原生精度与调度重新建模 |
+| 950 (`Ascend950DT_9582`, CANN `9.3.0.P253`) | 单层 `5120×5376→28672` 微基准（vs BF16 `3.661 ms`）+ 8 卡 SP=8 768p 20-step 随机权重整网消融 | **硬件强制 ND（`allow_internal_format=False`，禁 `FRACTAL_NZ` format 29）**：原生 ND 单层 INT8 `1.91×`（`53.3 dB`）、MXFP8 `1.96×`（`npu_swiglu_mx_quant`+Down `2.05×`）、**MXFP4 UOS（`scale_alg=2`）`3.70×`**（相对 `S1_5` DiT 降 `-23.30%`、显存 `-26.36 GiB` Alloc）；MXFP4 Dual-Scale 较 UOS 整网 20-step 反慢 `+6.58%`（单步中位 `+6.66%`）且降 `-0.49 dB`，W4A8 单层仅 `1.42×`；`npu_dynamic_mx_quant` 返回 3D `(N, ceil(K/64), 2)` uint8 scale |
+| GPU | 本页无直接实测资格 | 布局、容量、原生精度与调度重新建模 |
 
 ## 布局、缓存与分派
 
@@ -43,6 +45,9 @@ INT8 ND输入、静态INT8 NZ权重、FP32通道与token scale，INT32累加后�
 - 先证明任务映射覆盖与真实平台容量，再评估尾块相位、核心数和列步长；使用连续几何规则与未见尺寸验证，不能拟合逐case的M白名单。
 - 保留原最佳控制与同库重编译控制；广M扫描、独立fresh和实际消费者各有范围。小M负值与跨平台不同负区域全部保留。
 - 常驻准备与每请求offload路径分开：H2D完成后持有缓存租约、迁移前退休，必要准备计入完整请求。约5.39GiB/逻辑设备额外合并权重是成本。
+- **场景分界（条件 A：910B/910C 静态 `FRACTAL_NZ` vs 条件 B：950 DT 原生 ND 低比特）**：
+  - **条件 A（910B/910C）**：依赖静态 `FRACTAL_NZ` 权重布局与额外合并缓存以逼近 INT8 屋顶线；
+  - **条件 B（Ascend 950 DT，`Ascend950DT_9582`）**：硬件强制 `allow_internal_format=False`，严禁调用 `npu_format_cast(..., 29)`（`F.linear` 直接报 `matmul got not support format in current device: (30, 29)`）。原生 ND 即可跑出 INT8 `1.91×`（最高精度 8-bit，SP=8 20-step Video Latent `73.51 dB`）、MXFP8 `1.96×`（配 `npu_swiglu_mx_quant` 达 `2.05×`）与 MXFP4 UOS `3.70×`（较 `S1_5` BF16 DiT 降 `-23.30%`），零 NZ 重排成本。
 
 ## 何时别用与无收益场景（When NOT to use / No-Gain）
 
@@ -54,6 +59,11 @@ INT8 ND输入、静态INT8 NZ权重、FP32通道与token scale，INT32累加后�
 
 - **单 AIV 通用替换未过联合门 & 跨架构 UB 容量误判越界**：单 AIV 资源与数值通过仍未过 9-M 通用替换联合门（EXP-310）；按其他架构放行的 `230,656 B` 局部缓冲在实测 `196,608 B` UB 平台直接越界（EXP-272），不能从静态地址置换证明推断资源可执行。修改 scale 乘法顺序或为回避小 M 误差更换 oracle 会破坏数值合同。
 - **与旧路线合并 QKV 负例的场景分界**：原库 910B3 原生 `QuantBatchMatmulV3` 路线合并 QKV 的负例继续保留（见 [Ascend 910B 稠密 INT8-PV 与算子开发](npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md)）；当前自定义 NZ 内核/缓存/分派属于不同实现组合，未单拆的合并权重整网收益只留案例。
+- **Ascend 950 DT 低比特 GEMM 选型反例（CANN `9.3.0.P253` 单变量实证）**：
+  - **强转 `FRACTAL_NZ`（format 29）直接崩溃**：在 950 DT 上沿用 910B/910C 的 format 29 权重转换会在 `F.linear` 报错退出，必须按设备型号跳过；
+  - **MXFP4 Dual-Scale 全面劣于 MXFP4 UOS（`scale_alg=2`）**：单层较 UOS 慢 `+22.9%`（`1.215` vs `0.989 ms`），整网 20 步 DiT 中位慢 `+6.66%`（`+68.55 ms/step`）且 Video Latent PSNR 反低 `-0.49 dB`；
+  - **MXFP4 W4A8 无性价比**：单层仅 `1.42×` vs BF16，速度远逊 W4A4 UOS（`3.70×`）且精度逊于 INT8（`1.91×`）；
+  - **`npu_swiglu_mx_quant` 不支持 MXFP4 UOS**：传 `float4_e2m1fn_x2` 触发 ACL 错误 `561002`，仅可用于 MXFP8（`float8_e4m3fn`）路径。
 
 ## 验证方式与观测指标（How to verify）
 
@@ -61,7 +71,7 @@ INT8 ND输入、静态INT8 NZ权重、FP32通道与token scale，INT32累加后�
 
 ## 实证与来源
 
-- 关联硬件卡：[Ascend 910B 硬件约束档案](../hardware/ascend-910b.md) · [Ascend 910C 硬件约束档案](../hardware/ascend-910c.md)
+- 关联硬件卡：[Ascend 910B 硬件约束档案](../hardware/ascend-910b.md) · [Ascend 910C 硬件约束档案](../hardware/ascend-910c.md) · [Ascend 950 硬件约束档案](../hardware/ascend-950.md)
 - 关联技术页：[Ascend 910B 稠密 INT8-PV Attention 与 Ascend C 算子开发](npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md) · [Ascend 融合算子数值合同与生命周期](npu-ascend-operator-numerics-and-async-contracts.md) · [Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md)
-- 实证案例：[Ascend 三平台 W8A8 GEMM 实证](../../cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md)
+- 实证案例：[Ascend 三平台 W8A8 GEMM 实证](../../cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md) · [8×Ascend 950 DT 多模态扩散 SP=8 消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md)
 - 脱敏证据摘要：[gemm 证据摘要](../../raw/2026-12-11-ascend-gemm-evidence.md)
