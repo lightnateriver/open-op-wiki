@@ -53,6 +53,9 @@ sources: []
   - **`NPUGraph` Decode（零宿主发射开销）**：
     - `N=1 / 4`：保持分流多核 `CurDecNZ`（`28.3→18.8 µs 1.50×`, `33.4→20.8 µs 1.60×`；避免 `NewPersNZ` 在 `N=4` 仅用 4/64 核降至 `0.62×`）；
     - `N=16 / 32 / 64 / 128 / 256`：`NewPersNZ` 相对 Stock 达 **`1.44× / 1.35× / 1.38× / 1.44× / 1.76×`**（较 `CurDecNZ` 再提 `+8% ~ +20%`）。
+- **2D `[4, 2048]` 连续突发升级（`v2_2d`，上游 `vllm-project/vllm-ascend#28171`）**：首轮 `v1` 实机 Re-Profile 显示 `for s in static_range(4)` 逐流存储导致 `_hc_combine_final_norm_persistent_kernel` 仅用到 `59% MTE2`（`N=8192` 耗时 `412.7 µs`）；改为单次 2D `[4, GROUP_DIM]` 连续加载/规约/写出后，单卡微基准提速 **`2.15×–2.87×`**（`N=2048: 67.0→31.1 µs`, `N=4096: 222.8→80.2 µs`, `N=8192: 439.5→153.3 µs`，达 **`2.78 TB/s`** 有效 HBM 带宽）。端到端单变量 A/B（`PERSISTENT=1, PREFILL_MIN_ROWS=2048`, `--gpu-memory-utilization 0.85`）实测：
+  - **L1 一致性**：`64/64 (100.0%)` Top-1、`0/39` 高边际翻转、`Sym-KL = 0.000000`、`32/32 (100.0%)` QA 精确匹配、`4/4` 长文精确一致；
+  - **四档 Re-Profile（`0` 错，全模型 NPU 计算耗时直降 `-8.18% ~ -15.96%`）**：`r1_c1` `dev_ms -8.18%` / `TTFT50 -1.6%` / `ITL99 -6.3%`；`r2_c32` `dev_ms -15.72%` / `TTFT50 -3.1%` / `TTFT95 -5.3%` / `ITL50 -2.1%`；`r3_c64` `dev_ms -15.18%` / **`QPS +9.7% (12.90→14.15)`** / **`TPOT50 -11.2%`**；`r4_c4_16k` `dev_ms -15.96%` / **`QPS +9.9%`** / **`TTFT95 -9.8%`**；`TextGatedResidual` 热点占比从 `28.2%`（`770.9 ms`）骤降至 `8.5%`（`195.1 ms`，`_hc_combine_final_norm_persistent_kernel` 实机 `135.5 µs`、`mte2=88.5%`、`vec=78.2%`）。
 - **互斥反例（`#27951` vs `FUSED_SHARED_GATE + multistream_overlap_shared_expert`）**：`TP=1` 下已开启共享专家多流重叠与融合门控时，叠加单流 `#27951` 会破坏并行重叠产生负收益，应互斥使用。
 
 ---
@@ -75,14 +78,23 @@ sources: []
 
 - **超线性规模律**：随着规模从 8 卡 → 16 卡（`3.29×`）→ 32 卡（**`10.96×`**），纯前缀亲和调度在 Zipf 长尾分布下的热节点排队雪崩呈超线性恶化，而有界不对称度（`max-slack`）+ 在线 `auto-fanout` 保持近线性扩展。
 
-### 3.2 8 卡无人值守闭环潮汐自动变身（`1,673/1,673`, `0` 错）
-- 60 秒无中断三段潮汐波（`P1 249 ok 15.56 QPS TPOT95 11.38 ms → P2 1,068 ok 44.50 QPS TPOT95 24.00 ms → P3 356 ok 17.80 QPS TTFT95 1,713.54 ms TPOT95 11.18 ms`），零人工 API 干预，控制器自主执行 `2× P→D`（排空耗时 `6 ms`, `rem=0`）与 `2× D→P`（`5 ms / 52 ms`, `rem=0`）全无损切换。
+### 3.2 8 卡与 16 卡跨双机无人值守闭环潮汐 + 真实故障自愈
+- **8 卡单机无人值守闭环潮汐（`1,673/1,673`, `0` 错）**：60 秒无中断三段潮汐波（`P1 249 ok 15.56 QPS → P2 1,068 ok 44.50 QPS → P3 356 ok 17.80 QPS TTFT95 1,713.54 ms TPOT95 11.18 ms`），自主执行 `2× P→D`（`6 ms`, `rem=0`）与 `2× D→P`（`5–52 ms`, `rem=0`）。
+- **16 卡跨双机（`6P+2B` + `2B+6D DEVICE_URMA`）闭环潮汐 + 真实条件摘除故障自愈（`5,924/5,924`, `0` 错）**：四阶段全程不停流（`P1 348 ok 18.23 QPS → P2 2,992 ok 119.20 QPS TTFT95 743.4 ms → P3 800 ok 38.23 QPS TPOT95 10.28 ms → P4 1,784 ok 107.55 QPS TTFT95 711.4 ms`），无人值守完成 **`20/20` 次跨机优雅排空热切**（`12× P→D` + `8× D→P`，`5–571 ms`，`remaining_inflight=0`）；线上调用 `POST /cluster/instance/leave/conditional` 摘除故障 Decode 节点 `d5` 仅 **`2.7 ms` 返回 `HTTP 200`**，跨机 4 张 `kv_both` 弹性卡在 **`52–100 ms`** 内自动补位完成零错自愈。
+- **跨厂商复现 · NVIDIA H800 141GB 单机 `2P+2D`（`Qwen4-35B-A3B-FP8`, `NixlConnector` NVLink, `0` 错）**：同炉对比 `Arm1 (apc+abc6)` vs `Arm2 (RouteServer V5 sr-bring)` 叠加 `nvidia-smi` 1s 物理功耗采样，验证调度相变红利 100% 跨芯片复现：
+  - **P1 Zipf-32 10K (`c=64`)**：QPS `15.26 → 20.76` (**`+36.0%`**)、`out tok/s` `342.7 → 474.5` (**`+38.5%`**)、物理能效 `208.6K → 277.4K tok/MW` (**`+32.9%`**)、TTFT P95 `3,140 → 1,619 ms` (**`-48.4%`**)、TPOT P95 `171 → 105 ms` (**`-38.6%`**)；
+  - **P2 座舱 4K (`c=64`)**：QPS `19.86 → 20.21` (`+1.8%`)、TTFT P95 `1,710 → 1,305 ms` (**`-23.7%`**)、TPOT P95 `119 → 98 ms` (**`-17.6%`**)；
+  - **P3 回弹 + 在线条件离场 (`d1` 摘除)**：`POST /cluster/instance/leave/conditional` **`3.5 ms` 返回 `HTTP 200 accepted`**、全程 `0` 错，在 Decode 容量减半（`2D→1D`）下 TTFT P95 仍较未离场基线压降 **`-42.0%`**（`3,038 → 1,763 ms`）。
 
 ---
 
 ## 四、可复用工程排障 Playbook（已踩坑定论）
 1. **共享 `TORCH_EXTENSIONS_DIR` 的 `_FileBaton` 死锁**：容器在 JIT 编译 CANN C++ 扩展（如 `union_sparse_gen_launch`）中途被杀后，会在缓存目录遗留空 `*/lock` 文件及无 `.so` 的残缺目录，导致后续共享该目录的容器在 `hrtimer_nanosleep` 永久挂死。**修复**：容器启动前强制清理 `rm -f "$TORCH_EXTENSIONS_DIR"/*/lock` 并删除不含 `.so` 的残缺子目录。
-2. **预构建容器覆盖 `vllm_ascend` 源码禁忌**：严禁 `rm -rf vllm_ascend` 后再解压源码包，否则会误删容器预编的 `_build_info.py` 与 `vllm_ascend_C*.so` 导致 `ImportError`；必须使用就地覆盖解压（`tar -xzf ... vllm_ascend`）。
-3. **跨机 `DEVICE_URMA` 单节点硬件端点异常**：若特定节点初始化报 `HcommEndpointCreate failed, ret: 15 (protocol=UBC_CTP)`，属该机 UB 端点状态异常，应将其从跨机 URMA 拓扑隔离（单卡本地推理不受影响），直至驱动/端点重置。
-4. **RouteServer 同机多引擎配置陷阱**：多引擎共用同一 IP 不同端口时，必须将 `metrics_config_vllm_0.11.0.yaml` 中 `collect_from_uniq_ip: true` 改为 **`false`**，否则仅采集单端口；调用 `/cluster/instance/leave/conditional` 时请求体必须携带 `expected_routes` 映射（含 `ip`/`port`/`role`），否则返回 HTTP 400。
-5. **共享多卡节点防启动风暴**：同机冷启动 8 路大模型+编译时，应设 `OMP_NUM_THREADS=4 MALLOC_ARENA_MAX=4 TORCHINDUCTOR_COMPILE_THREADS=4` 并先单卡热身落盘共享编译缓存，再错峰扩卡，防止宿主 CPU/内存 thrashing 阻断 SSH 与同机常驻服务。
+2. **共享宿主机容器严禁 `--pid=host` + `sleep infinity`**：共享节点上他人清理脚本常执行 `pkill -f "sleep infinity"`，若容器开启 `--pid=host` 会令 PID 1 暴露在宿主机命名空间并被静默 `SIGTERM (Exit 143)`。**修复**：去掉 `--pid=host`，常驻入口改用 `--entrypoint tail <img_id> -f /dev/null`。
+3. **预构建容器覆盖 `vllm_ascend` 源码禁忌**：严禁 `rm -rf vllm_ascend` 后再解压源码包，否则会误删容器预编的 `_build_info.py` 与 `vllm_ascend_C*.so` 导致 `ImportError`；必须使用就地覆盖解压（`tar -xzf ... vllm_ascend`）。
+4. **跨机 `DEVICE_URMA` 单节点硬件端点异常**：若特定节点初始化报 `HcommEndpointCreate failed, ret: 15 (protocol=UBC_CTP)`，属该机 UB 端点状态异常，应将其从跨机 URMA 拓扑隔离（单卡本地推理不受影响），直至驱动/端点重置。
+5. **RouteServer 跨厂商 PD（NVIDIA `NixlConnector` & Ascend `MooncakeConnectorV2`）与同机多端口必配项**：
+   - 多引擎共用同 IP 不同端口时，必须设 `collect_from_uniq_ip: false`；条件摘除接口请求体必须携带 `expected_routes`（含 `ip`/`port`/`role`）。
+   - **NVIDIA `NixlConnector` 同样必须在 `pd_separate.yaml` 中加入 `- vllm_ascend_prepare_request`**：原生 `prefill_prepare_request` 会清除 `kv_transfer_params`，缺失该钩子会导致 `kv_producer` 不返回 `remote_block_ids`（流式直接 500 `kv transfer params is null`，非流式静默退化为 Decode 重算）。
+   - **NVIDIA H800 + Qwen4 混合模型 + `NixlConnector` 容器四连护栏**：① `VLLM_SSM_CONV_STATE_LAYOUT=DS`（满足 NIXL Mamba 3-read `dim-first` 断言）；② `--engram-config '{"cpu_offload":false,"dp_shared_memory":false}'`（将单引擎宿主 `shmem` 从 `~40 GiB` 直降至 **`3 GiB (-92%)`**）；③ `--shm-size=16g` + `UCX_TLS=self,cuda_copy,cuda_ipc,tcp`（排除 UCX `mm` transport 规避默认 64MB `/dev/shm` 下 `uct_mm_iface` 段错误）；④ `UCX_RCACHE_MAX_UNRELEASED=1024`。
+6. **共享多卡节点防启动风暴**：同机冷启动 8 路大模型+编译时，应设 `OMP_NUM_THREADS=4 MALLOC_ARENA_MAX=4 TORCHINDUCTOR_COMPILE_THREADS=4` 并先单卡热身落盘共享编译缓存，再错峰扩卡；在平台已预留大页内存（如 HugePages 1.85 TB）导致宿主 `MemAvailable` 受限的节点上，应串行 1-by-1 启动并设 `MemAvailable >= 30 GiB` 硬门槛保护同机平台服务。
