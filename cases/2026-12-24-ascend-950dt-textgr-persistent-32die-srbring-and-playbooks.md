@@ -81,10 +81,13 @@ sources: []
 ### 3.2 8 卡与 16 卡跨双机无人值守闭环潮汐 + 真实故障自愈
 - **8 卡单机无人值守闭环潮汐（`1,673/1,673`, `0` 错）**：60 秒无中断三段潮汐波（`P1 249 ok 15.56 QPS → P2 1,068 ok 44.50 QPS → P3 356 ok 17.80 QPS TTFT95 1,713.54 ms TPOT95 11.18 ms`），自主执行 `2× P→D`（`6 ms`, `rem=0`）与 `2× D→P`（`5–52 ms`, `rem=0`）。
 - **16 卡跨双机（`6P+2B` + `2B+6D DEVICE_URMA`）闭环潮汐 + 真实条件摘除故障自愈（`5,924/5,924`, `0` 错）**：四阶段全程不停流（`P1 348 ok 18.23 QPS → P2 2,992 ok 119.20 QPS TTFT95 743.4 ms → P3 800 ok 38.23 QPS TPOT95 10.28 ms → P4 1,784 ok 107.55 QPS TTFT95 711.4 ms`），无人值守完成 **`20/20` 次跨机优雅排空热切**（`12× P→D` + `8× D→P`，`5–571 ms`，`remaining_inflight=0`）；线上调用 `POST /cluster/instance/leave/conditional` 摘除故障 Decode 节点 `d5` 仅 **`2.7 ms` 返回 `HTTP 200`**，跨机 4 张 `kv_both` 弹性卡在 **`52–100 ms`** 内自动补位完成零错自愈。
-- **跨厂商复现 · NVIDIA H800 141GB 单机 `2P+2D`（`Qwen4-35B-A3B-FP8`, `NixlConnector` NVLink, `0` 错）**：同炉对比 `Arm1 (apc+abc6)` vs `Arm2 (RouteServer V5 sr-bring)` 叠加 `nvidia-smi` 1s 物理功耗采样，验证调度相变红利 100% 跨芯片复现：
-  - **P1 Zipf-32 10K (`c=64`)**：QPS `15.26 → 20.76` (**`+36.0%`**)、`out tok/s` `342.7 → 474.5` (**`+38.5%`**)、物理能效 `208.6K → 277.4K tok/MW` (**`+32.9%`**)、TTFT P95 `3,140 → 1,619 ms` (**`-48.4%`**)、TPOT P95 `171 → 105 ms` (**`-38.6%`**)；
-  - **P2 座舱 4K (`c=64`)**：QPS `19.86 → 20.21` (`+1.8%`)、TTFT P95 `1,710 → 1,305 ms` (**`-23.7%`**)、TPOT P95 `119 → 98 ms` (**`-17.6%`**)；
-  - **P3 回弹 + 在线条件离场 (`d1` 摘除)**：`POST /cluster/instance/leave/conditional` **`3.5 ms` 返回 `HTTP 200 accepted`**、全程 `0` 错，在 Decode 容量减半（`2D→1D`）下 TTFT P95 仍较未离场基线压降 **`-42.0%`**（`3,038 → 1,763 ms`）。
+- **跨厂商复现 · NVIDIA H800 141GB 单机 `2P+2D`（`Qwen4-35B-A3B-FP8`, `NixlConnector` NVLink, `0` 错）**：同炉对比 `Arm1 (apc+abc6)` vs `Arm2 (RouteServer V5 sr-bring)` 叠加 `nvidia-smi` 1s 物理功耗采样，验证调度相变红利 100% 跨芯片复现且在满血水位进一步放大：
+  - **H800-P0 (`--enforce-eager`)**：P1 Zipf-32 10K (`c=64`) QPS `15.26 → 20.76` (**`+36.0%`**)、`out tok/s +38.5%`、物理能效 `208.6K → 277.4K tok/MW` (**`+32.9%`**)、TTFT P95 `3,140 → 1,619 ms` (**`-48.4%`**)、TPOT P95 `171 → 105 ms` (**`-38.6%`**)；P2 座舱 4K TTFT P95 `-23.7%` / TPOT P95 `-17.6%`；P3 `d1` 条件离场 **`3.5 ms` 零丢包**。
+  - **H800-P1 (`P` eager + `D` `FULL_DECODE_ONLY` CUDA Graph)**：Decode CUDA Graph 直接让同调度 QPS 翻倍（P1 `20.76 → 43.33, +108.7%`；P2 `20.21 → 42.22, +108.9%`），同时将 `sr-bring` 相对 `apc+abc6` 的调度红利进一步放大至 **P1 Zipf-32 `c=64` QPS `25.28 → 43.33`（`+71.4%`）、`out tok/s +69.2%`、物理能效 `270.2K → 440.5K tok/MW`（`+63.0%`）、TTFT P95 `4,023 → 1,486 ms`（`-63.1%`）、TPOT P95 `76.7 → 57.4 ms`（`-25.1%`）**；P2 座舱 4K 达 `504.2K tok/MW (+5.9%)`、TTFT P95 `-17.4%`、TPOT P95 `-24.0%`；P3 `d1` 条件离场仅 **`0.9 ms` `HTTP 200` 零丢包**。
+
+### 3.3 Loop #3 算子深水区快筛结论（Atlas A5 950DT）
+- **胜出 · QSA/Qwen3-VL/Qwen3.5 通用 `split_qkv_rmsnorm_mrope_kernel` 向量化重构**：循环外提升 mRoPE 掩码与权重 FP32 转换 + Gate 原生 BF16 2D 直读直写（零 FP32 往返与 UB 挤占）+ 纯文本 `t==h==w` 两路无掩码快路径 + 直接半宽旋转（消除 `tl.zeros`/`cat_x`/`broadcast_to` 与窄 BF16 `insert_slice`）。在 A5 `NPUGraph` 纯设备实测下：**纯文本 `N=1..192` 加速 `1.06×–1.47×`、`N=2048..8192` 加速 `2.42×–2.54×`（`397.0 → 157.0 us`）**；**纯多模态（`t≠h≠w`）加速 `1.02×–1.24×`**；全部 4 路输出 **`max_err = 0.0000` 比特一致**，并通过上游全部 `54/54` NPU 算子单测。
+- **干净否决 · Shared Expert BF16 `SwiGlu [M, 1024] -> [M, 512]` 独立 Triton 替换**：原生 `torch_npu.npu_swiglu` 在 `M=1..8192` 全段处于 `11.9–13.3 us` 启动底噪，独立持久化 Triton 核需 `17.0–18.0 us`（`0.69×–0.77×`），验证单算子替换无收益，须依赖算子融合或图级优化消解。
 
 ---
 
