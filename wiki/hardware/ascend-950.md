@@ -6,12 +6,13 @@ accelerator: npu
 chip: 950
 interconnect: [single-card, hccs, roce]
 status: verified
-updated: 2026-12-23
+updated: 2026-12-26
 tags: [hardware-profile, ascend, npu, 950, 950dt, 950pr, atlas-a5, arch35, dav-3510, lingqu, cannbot-dsl, mxfp8, mxfp4, hif8, uos, triton-ascend, bsa, nd-only, urma, simt]
 sources:
   - cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md
   - cases/2026-12-23-ascend-950dt-35b-a3b-full-stack-pd-urma-and-l2dram.md
   - cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md
+  - cases/2026-12-26-ascend-950dt-910c-ccv21-rust-autotidal-and-anti-blackhole.md
   - raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md
   - raw/2026-12-23-inference-ascend950-cannbot-dsl-notes.md
 ---
@@ -97,6 +98,11 @@ sources:
 
 ## 4. 执行模型、图捕获与 Host 耦合特征
 - **950 容器灵衢设备透传红线**：启动 950 容器必须挂载 `/dev/{ubcore,uburma,ubagg,ummu,hisi_soc_cache_mgmt}` 并授予 `--cap-add=IPC_LOCK/SYS_NICE/SYS_RESOURCE`，同时**去除旧 910B 模板的 `/dev/devmm_svm`**，否则触发 **`507033 (TsdOpen failed)`**。
+- **`containerd` / `nerdctl` 集群与新镜像（`nightly-main-a5`）上手排雷清单**：
+  - **无 Docker 守护进程集群**：部分 950 裸机默认仅预装 `containerd`（无 `dockerd`）且未装 CNI bridge 插件；使用静态 `nerdctl`（对接 `/run/containerd/containerd.sock`）时**必须显式传 `--net=host`**（否则报 `stat /opt/cni/bin/bridge: no such file`），并配 `--privileged` 或全量挂载 `/dev/davinci*` + `/dev/ub*` 避免单卡探针报 `507033`。
+  - **公网 SNAT 断点续传与单点转存**：拉取 `10+ GiB` 社区镜像经 SNAT 出口易在末端遇 `connection reset by peer`；用 3 次幂等循环拉取可自动复用 `containerd` 已落盘层完成断点续传，拉通后**立即单点推送至内网私有镜像仓**，其余节点百兆级内网秒拉，避免多机重复撞公网出口。
+  - **升级社区 `nightly-main-a5` 必检两项破坏性变更**：① `VLLM_KV_CACHE_LAYOUT` 已废弃 `BLHNC`（直接抛 `ValueError`），须改为 `LBNHC` / `LBHNC`（或由脚本参数化切换）；② 若镜像内 CANN 补丁包与新合入 `ops-transformer` 算子 OpDef 不对齐（实测 `2026-12-25` 镜像 `CANN 9.3.0.P036`），Eager Prefill 虽可启动 `200 OK`，但 Decode `ACLGraph` 捕图会在 `aclnnGenericBlockSparseAttention` 报 **`EZ1009`**（`LBNHC`/`LBHNC` 均复现）——**升级基座镜像前必做 1 张 Decode 卡 `ACLGraph` 捕图冒烟**，未通过则继续锁定已验证稳态基线镜像。
+  - **极端潮汐 URMA 洪峰与路由反黑洞防御**：高并发持续 `P↔D` 潮汐切换压满灵衢传输队列时，内核偶发 `ipourma0: NETDEV WATCHDOG: transmit queue 0 timed out` 致单引擎闪退；上游路由器（尤其是 `least_tokens` 策略）**必须叠加断链退避健康掩码（如 `--link-backoff-secs=15`）**，防止将“在途令牌为 `0` 的故障/重启节点”误判为最空节点而造成 `90%+` 请求黑洞。
 - **PyTorch 2.13 初始化坑**：`torch_npu.npu.get_device_capability` 在 950 DT 返回 `None`，`dist.broadcast` 须做 `(8, 0)` 兜底；容器需带 **`--pid=host`** 以绑核 `uvb_poll_window_thread`；在线长文需开 `--max-model-len 65536`。
 - **图捕获与小算子融合**：64-AIV 持久化 Triton 融合在 BF16 DiT 省 `-45.85 ms/step`；LLM 栈下 **`enable_npugraph_ex: true`** 为默认高性能路径；`static_kernel + super_kernel` 仅对 `c <= 128` 收益大（`short_c1 200.9 tok/s/u`, `16k_warm_c128 +33.0%`），`c >= 256` 收益归零；**自研算子进 `ACLGraph`/`NPUGraph` 7 契约**：捕图前预编译预加载、图内零 Host↔Device 同步、预热并固定 `workspace`/`tiling_dev` 地址、注册 `torch.library.register_fake`、设 `autocast(cache_enabled=False)`，且**严禁与 `TASK_QUEUE_ENABLE=2` 或 `ASCEND_LAUNCH_BLOCKING=1` 同开**。
 - **Host DRAM L2 卸载双跨代定律**：
@@ -110,7 +116,7 @@ sources:
 
 ## 6. 关联实证案例与技术页
 - 实证案例（DiT 扩散）：[8×Ascend 950 DT 多模态音视频扩散 SP=8 全链路分步消融与近无损 MXFP8/INT8-PV Attention 复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md)
-- 实证案例（LLM/VLM 服务）：[Ascend 950DT 8 卡全栈优化、DEVICE_URMA PD 与 L2 DRAM 实证复盘](../../cases/2026-12-23-ascend-950dt-35b-a3b-full-stack-pd-urma-and-l2dram.md)
+- 实证案例（LLM/VLM 服务）：[Ascend 950DT 8 卡全栈优化、DEVICE_URMA PD 与 L2 DRAM 实证复盘](../../cases/2026-12-23-ascend-950dt-35b-a3b-full-stack-pd-urma-and-l2dram.md) · [Ascend 950DT / 910C 闭环自动潮汐重绑、反黑洞路由与 `nightly-main-a5` 新镜像排雷实证](../../cases/2026-12-26-ascend-950dt-910c-ccv21-rust-autotidal-and-anti-blackhole.md)
 - 跨生态架构审计：[Ascend 950 全生态源码与架构规范审计及四桶盘点](../../cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md) · [调研证据登记](../../raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md) · [CANNBot-DSL 0.8.5 调研笔记](../../raw/2026-12-23-inference-ascend950-cannbot-dsl-notes.md)
 - 关联技术页：[Ascend 950 微架构、五层 API/DSL 与排障规范](../inference/npu-ascend-950-kernel-architecture-and-dsl.md) · [Ascend 950 Attention / MoE / Vector 融合与训练反向模式](../inference/npu-ascend-950-attention-moe-and-fusion-patterns.md) · [Ascend 多平台低比特 GEMM 布局、动态 M 与整网收益边界](../inference/npu-ascend-w8a8-gemm-layout-and-dispatch.md) · [Ascend 稠密低比特 Attention、块稀疏与片上融合算子开发](../inference/npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md) · [Ascend 融合算子数值合同与异步生命周期边界](../inference/npu-ascend-operator-numerics-and-async-contracts.md) · [Ascend NPU 序列并行通信流水与显存治理](../inference/npu-ascend-sp-quanta2a-comm-overlap-and-memory.md) · [扩散链路的容量边界、条件缓存与测量归因](../inference/diffusion-capacity-and-measurement.md) · [Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md) · [昇腾 CANN 官方推理配方与工具链导览](../system/npu-ascend-official-ecosystem-and-agent-tooling.md)
 - 精确筛选命令：`python scripts/query_kb.py --chip 950`
