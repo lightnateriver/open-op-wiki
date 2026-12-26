@@ -7,7 +7,7 @@ chip: any
 interconnect: any
 bottleneck: [compute, memory-bw, launch-bound, comm, memory-cap, cpu-bound, numa-remote, os-sched]
 status: seed
-updated: 2026-12-23
+updated: 2026-12-26
 tags: [playbook, triage, inference, llm-serving, ascend, npu]
 sources:
   - cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md
@@ -23,6 +23,7 @@ sources:
   - cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md
   - cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md
   - cases/2026-12-11-ascend-operator-fusion-numerics-and-consumer-ablation.md
+  - cases/2026-12-26-ascend-950dt-910c-ccv21-rust-autotidal-and-anti-blackhole.md
   - cases/2026-12-11-ascend-910b1-1p1d-decode-baseline-ablation.md
   - cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md
   - cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md
@@ -64,6 +65,7 @@ sources:
 | **多模型共机推理加 ONNX 会话/切 `DEFAULT` 卷积搜索反慢，或 GPU-Util `100%` 但功耗远低于满载** | 查 ONNX `cudnn_conv_algo_search`（`DEFAULT` vs `HEURISTIC`）、同卡会话总数、各算子总 GPU-s 及小 Batch 核 Grid 规模 | **ONNX `DEFAULT` 退化 / 多重模型与过多会话争抢 / 小 Block 串行核假满载（`compute` / `launch-bound`）** | **L2/L3**：变长卷积评估锁定 `HEURISTIC`；控制单卡并发会话数，按总 GPU-s 做重算子独占卡 + 余卡对称均衡；把多组小核合并为单次变长 `<<<B, 512>>>` 发射。见 [多形状 ViT 图捕获与 GPU 聚类](../wiki/inference/gpu-dynamic-shape-cuda-graph-and-sdpa-jit.md) 与 [ARM64 与多核容器 cgroup NUMA 绑核与共享缓存](../wiki/system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) |
 | **迁移至 Ascend 950 DT（CANN `9.3.0.P253` / PyTorch 2.13 / `triton-ascend 3.6.0`）遇 `matmul got not support format: (30, 29)`、`dist.broadcast` `NoneType` 崩、切 `npu_fa` 反慢、`npu_bsa` 报 `EZ0019`/错算 `11.9 dB`，或 `tl.dot_scaled` head 0 静默掉精 `33 dB`** | 核对 ① 是否沿用 910B/910C 权重转 `FRACTAL_NZ`（format 29）；② `get_device_capability()` 是否返回 `None`；③ 是否用 `npu_fa` 替代原生 SDPA；④ `npu_bsa` 是否传了 `BNSD`/`bool`；⑤ `tl.dot_scaled` 是否开了 `BM=128, multibuffer=True` | **950 DT 硬件强制 ND 禁 NZ / PyTorch 2.13 能力查询空值 / 旧版 `npu_fa` 负优化（`+3.67%`） / `npu_bsa` 合同违约 / A5 regbase `tl.dot_scaled` 多缓冲竞态** | **L3**：950 DT 全程跳过 format 29 走原生 ND（线性层优先 MXFP4 UOS `3.70×` 或 INT8 `1.91×`，淘汰 Dual-Scale/W4A8）；兜底 `get_device_capability() -> (8,0)`；BF16 稠密保留原生 SDPA，稀疏走 `npu_bsa`（强制 `TND` + `torch.int8` 掩码，达 `1.91×–4.00×`）；`tl.dot_scaled` 收敛 `BM=64` 并逐头对拍（Triton 核受 GM 往返拖累，提速须转 Ascend C Fixpipe→UB）。见 [Ascend 950 档案](../wiki/hardware/ascend-950.md) 与 [950 DT SP=8 消融复盘](../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md) |
 | **1P1D 首字很快，后续却停顿或增大草稿数反慢** | 同步测 P 首 token、D 首块、首步 qlen=1 和稳态图、逐位置接受率 | 首字直出提前交付，KV 拉取或首步分段图仍在后续路径，末位草稿可能很少命中 | 核对副本 TP 选择，分开请求桶与 token 桶。固定代理比较 TTFT、TPOT 和 E2E，见 [910B1 图文 1P1D](../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md) |
+| **950DT 升级新镜像（如 `nightly-main-a5`）或在 `containerd` 节点部署报 `bridge` 缺失 / `507033` / `BLHNC ValueError` / Decode `EZ1009`，或潮汐洪峰下 `ipourma0` 超时引发单节点请求黑洞** | 核查 ① `nerdctl` 是否漏 `--net=host` 或设备透传；② `VLLM_KV_CACHE_LAYOUT` 是否仍为已废弃 `BLHNC`；③ `ACLGraph` 捕图是否卡在 `aclnnGenericBlockSparseAttention`；④ 路由 `least_tokens` 是否把 `0` 在途的失联节点当成最空节点 | **`containerd` 无 CNI 桥/设备未透传**、**新镜像 KV 布局变更与 CANN/算子 OpDef 版本失配（Eager 正常但 Decode 捕图崩）**、或 **断链节点缺退避掩码形成黑洞** | **L1/L2**：`nerdctl` 必加 `--net=host` + 全量 `/dev/ub*` 透传，公网大镜像 3 次断点重试拉通后推内网仓复用；新镜像迁 `LBNHC`/`LBHNC` 并先跑单卡 Decode `ACLGraph` 冒烟（`EZ1009` 则退回稳态基线镜像）；路由层强制对 `least_tokens` 叠加热链路退避掩码。见 [Ascend 950 档案](../wiki/hardware/ascend-950.md) 与 [2026-12-26 950DT 实证](../cases/2026-12-26-ascend-950dt-910c-ccv21-rust-autotidal-and-anti-blackhole.md) |
 
 ## 2. 二分排查步骤
 
@@ -118,3 +120,4 @@ GPU 用 Nsight Systems（`nsys`），昇腾 NPU 用 `msprof` / `torch_npu.profil
 | **950 BF16 GEMM 误差 `1e-6~1e-5` 调不动，或窄 M GEMV 卸载 AIV 后暴慢** | `1e-6~1e-5` 属 BF16 Cube 硬件舍入下界 $\sigma \approx 2.6\times 10^{-6}\sqrt{\lceil K/128\rceil}$，先与官方 `matmul` bit 对拍定性，勿走树状累加/Split-K/双链死路；窄 M 须打包 `G×S_q` 入 Cube `M0=16`，严禁把大权重 GEMV 甩给 AIV 读 GM（AIV 仅 `0.154` vs Cube `0.655 TB/s`，慢 `4.25×`） | [Ascend 950 Attention/MoE/融合模式](../wiki/inference/npu-ascend-950-attention-moe-and-fusion-patterns.md) |
 | **950 跨次测速波动 `5%–14%`，或 `mte2_ratio ≈ 1.0` 改大块预搬反慢 `28%–10×`** | 同进程固定热身后 `A-B-A-B` 交替测速并同步核对 `npu-smi info -t common` 负载 `curFreq`（控相对冷态/首轮频率的 950DT `-13.7%` / 950PR `-9.9%` 热降频）；多轴交错 Reduce 仅在碎读 `R1*dtypeSize ≤ 16 B` 才用大块预搬（中等 64 B burst 相对原路径反慢） | [Ascend 性能测量与工具边界](../wiki/system/npu-performance-measurement-and-evidence.md) |
 | **950 矩阵乘 Roofline 偏差 `~12.5%`（BF16/TF32 相对仅 Cube 峰值高估）、Scalar 共享 GM 静默覆写/同流水脏数据，或 Triton 融合核卡 GM 墙想加速** | Roofline 须取表 3-1 **仅 Cube 峰值**（勿用 Cube+Vector 合计）；Scalar 跨核写同 64 B Cache Line 须对齐配 `dcci` 或改 `load/store_bypass`，同流水重叠写（WAW）必插单流水屏障；Triton 遇 GM 墙且不想裸写 C++ Ascend C 时，针对 950 系列可选 **`CANNBot-DSL`**（Python→Ascend C，`L0C→UB` 直通与自动同步） | [Ascend 950 硬件约束档案](../wiki/hardware/ascend-950.md) · [Ascend 950 微架构与排障规范](../wiki/inference/npu-ascend-950-kernel-architecture-and-dsl.md) · [Ascend 性能测量与工具边界](../wiki/system/npu-performance-measurement-and-evidence.md) |
+| **vLLM-Ascend 温备扩容调 `POST /wake_up` 报 HTTP 500（`FRACTAL_NZ mode is enabled`），或自动潮汐 P↔D 在高频抖动下乒乓重绑** | 温备睡眠实例须在 `--additional-config` 中显式设置 `"weight_nz_mode":0`（推理弹性 `level=1` 唤醒不改权重但默认拦截 NZ）；配齐后 `POST /wake_up`（`2.8–3.1s`）→ 1-token 预热（`1.3–1.4s`）→ 路由 `/instances/add`（`1ms`）可实现 **`4.55s` 零错无感扩容**。自动潮汐控制环须设置 `sustain >= 4s` 持续窗（数学级滤除 `3s` 高频抖动）+ 仅在连续高频往返（`reversal_streak >= 2` 且 `<= 15s`）时触发 `>= 24s` 方向反转退避（避免误锁三阶段真实潮汐波 `D→P→D→P`），`4×EMA(T_drain)` 冷却倍增应设为 opt-in 以免拖慢高速集群（如 950DT `~12s` 潮汐波），并将 P+D 同步过载交由温备扩容与 TPOT 感知 `429` 限流闭环；前缀亲和硬队列上限 `max_slack` 具负载拐点（中等并发 `6–8 req/die` 设 `4–5` 可显著降短对话/RAG 尾延迟，满载高偏斜 `12 req/die` 下平滑代价锚定 + Zipf `0.33/0.22` 扇出更保前缀命中） | [vLLM PD 分离与调度](../wiki/inference/vllm-pd-disaggregation-and-routing.md) · [Ascend 950 硬件约束档案](../wiki/hardware/ascend-950.md) |
