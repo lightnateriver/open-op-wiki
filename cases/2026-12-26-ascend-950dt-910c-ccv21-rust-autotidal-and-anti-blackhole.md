@@ -45,3 +45,8 @@ sources: []
 - **安全边界**：仅显式登记在 `--auto-rebind-swing-endpoints` 的 `kv_both` 实例允许参与 `P↔D` 转岗；纯 `kv_producer` / `kv_consumer` 永不被误切。
 - **防抖与防抢卡**：连续 `sustain_ticks` 满足「目标池过载 + 供血池轻载（`<= idle_ratio`）+ 供血池活卡大于 `min_p/min_d`」才对最轻 swing 卡执行 `drain_backend`；待 `active_reqs == 0` 后执行 epoch 安全 `rebind_backend_role` 并进入冷却窗；若排空超时则自动 `AbortDrain` 恢复槽位，保证零丢包且永不卡死容量。
 - **可移植性**：`containerd` 裸机环境下可用静态 `nerdctl` + 动态 `[ -e "$dev" ]` 设备检测替代硬编码 `/dev/devmm_svm`（部分新 HCE3 950DT 节点无该设备节点）。
+
+## `containerd` / 静态 `nerdctl` 拉取社区镜像与 `nightly` 适配边界
+- **无 `docker` / 无 CNI 插件裸机**：共享存储放置静态 ARM64 `nerdctl` 即可直连本机 `containerd`（零改造宿主）；容器启动必须显式传 `--net=host`（否则缺 `/opt/cni/bin/bridge` 报错），挂载 NPU 设备需动态检测 `[ -e "$dev" ]`（部分新 HCE 950DT 节点无 `/dev/devmm_svm`）并确保 `--privileged` 与 `/dev/ub*` 完整透传（否则 `torch_npu SetDevice` 报 `507033`）。
+- **大镜像 SNAT 断点续拉 + 单机转推内网镜像仓**：拉取 `12 GiB+` 社区镜像（如 `quay.io/ascend/vllm-ascend:nightly-main-a5`）偶发中途 `connection reset by peer` 时，直接利用 `containerd` content store 的层缓存套 3 次重试循环即可断点续传；仅由 **1 台节点**从公网拉完并 `tag + push` 到内网镜像仓（实测推速 `~110 MiB/s`），其余节点内网秒拉，避免多机并发挤爆共享 NAT 出口。
+- **`2026-12-25` 社区 `nightly-main-a5` 实机边界**：上游主线已将 `VLLM_KV_CACHE_LAYOUT` 切换为 `LBNHC`/`LBHNC`（旧 `BLHNC` 启动直接 `ValueError`），启动脚本应支持 `auto`/可配布局；实测 `CANN 9.3.0.P036` + 12-24 `ops-transformer` 下 eager Prefill 全部 `200 OK`，但 Qwen4 Decode ACLGraph 捕获 `aclnnGenericBlockSparseAttention` 时在 `LBNHC` 与 `LBHNC` 双布局均触发 `EZ1009`（OpDef 不匹配），当前生产稳态仍应锁定 `CANN 9.3.0.P253` 基座镜像。
