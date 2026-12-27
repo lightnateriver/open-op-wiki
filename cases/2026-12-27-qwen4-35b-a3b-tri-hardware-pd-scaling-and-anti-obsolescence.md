@@ -79,6 +79,10 @@ sources: []
 - **物理根因**：(1) 重复前缀混跑场景下每块写入内部 GDN checkpoint 的带宽写放大抵消了回放收益；(2) `kv_both` 卡在 Prefill 阶段算力已饱和，共享专家双流并行反而放大竞争。
 - **工程边界**：Atlas A3 默认保持 `gdn_internal_prefill_checkpoints=false` 与 `multistream_overlap_shared_expert=false`（均留作 `opt-in`）。
 
+### 反例 E：Atlas A3（910C）`MIN_D=1 (SWING=4)` 与 `WEIGHT_NZ_MODE=2` 及 Stage-1 Profile 物理天花板定位
+- **完整配置**：Atlas A3 8x 910C，`6P+2D + O31 + #28171 Persistent TextGR + MBT=8192 + EC=2GB`，`c=48`，分别实测：(1) `WEIGHT_NZ_MODE=2`（`S32`）vs 默认 `1`（`S26r/S30`）；(2) `SWING_COUNT=4, MIN_D=1` 允许扩出 `7P+1D`（`S34`）vs `SWING_COUNT=3, MIN_D=2`（`S26r`）；(3) 单卡 3 工况真流量 NPU Profile（`S33`，`r1_c1 / r2_c32 / r4_c4_prefill_16k`）。
+- **观测结果**：(1) `WEIGHT_NZ_MODE=2` 综合 `81.32 (A)`（vs `81.59 A / 81.49 A medium` 持平略低 `-0.27` 分，文本微涨但多模态回撤 `-4.1pp`），保持默认 `1`；(2) 放开 `MIN_D=1` 虽将 `high_tidal` 从 `48.4% / 10.38s` 推至 `50.7% / 9.12s`，但单 Decode 卡令 `basic_short_chat` 跌 `-19.4pp`（`89.9% -> 70.5%`）、多模态跌 `-15.2pp`（`82.6% -> 67.4%`），综合净亏 **`-4.37` 分**（`77.22 B`），与 A5 `S16a` 共同确立**8 卡集群跨代铁律：`SWING_COUNT=3, MIN_P=4, MIN_D=2`**；(3) `S33` Profile 实证当前 12-25 CANN `9.3.0` 栈在 A3 上 `in_proj_qkvz` 已达 `84.5%` Cube MAC 物理天花板，其余主体为 CANN 二进制融合核（`MoE GMM 25–34%`、`QSA 11–22%`、`GDN Phase-6 15–18%`）与自有 `#28171` 持久核（`8.8–9.2%`），5 连测稳居 `80.78–81.59 (A)`（含两例 `medium` 置信度 A 级 `S30 81.49 A` / `S35 81.03 A`）。
+
 ## 3. 验证与复现
 
 - 饱和度三点包络校验：`python3 -m infer_rsi.bench.saturation_probe --hardware atlas_a5_950dt_8die_5p3d --model qwen4_35b_a3b --from-scorecards <c96.json> <c112.json> <c128.json>` -> 输出 `ceiling_verified: true, bracket_gap_per_die: 2.0`。
