@@ -1,0 +1,65 @@
+---
+title: "Qwen4-35B-A3B 三硬件 PD 扩缩容、H800 NixlConnector 排雷、A5/A3 TPOT 捐赠标定律与双向泳道隔离反例复盘"
+domain: inference
+granularity: L4
+accelerator: [npu, gpu]
+chip: [910c, 950, h100]
+interconnect: [hccs, nvlink, roce]
+bottleneck: [queueing, compute, memory-cap, comm]
+model_arch: [moe, vlm]
+hardware: "Atlas A3 (8x 910C 64GB) / Atlas A5 (8x 950DT 96GB) / NVIDIA H800 (8x 141GB NVLink)"
+stack: "vLLM 0.35.0 / vLLM-Ascend (12-25 & 12-27) / MooncakeConnectorV2 / NixlConnector / Pure Rust rsi-pd-router"
+os_env: "Linux aarch64 & x86_64"
+workload: "Qwen4-35B-A3B-W4A8/FP8 CC-Bench v2.1 (8 subsets x 3 rounds, c=48..128, MTP=2)"
+outcome: partial
+status: verified
+updated: 2026-12-27
+tags: [qwen4, pd-disaggregation, nixl, h800, ascend-950, ascend-910c, lane-isolation, tpot-donor, saturation-envelope, anti-obsolescence, textgr-nz]
+sources: []
+---
+
+# Qwen4-35B-A3B 三硬件 PD 扩缩容、H800 NixlConnector 排雷与负向边界复盘
+
+## 1. 核心实证结论
+
+1. **NVIDIA H800 `5P+3D` (`NixlConnector`) 全 6 臂 (`c=64/96/112 x Stock/SR-BRing`) 与 `DP=8` 帕累托对比**：
+   - 8x H800 141GB 上 `5P+3D` 的真正综合拐点为 **`c=64`**（Step 2 `77.25 B` -> Step 4 Rust `SR-BRing` **`79.48 B`**，`+2.23` 分，较 `DP=8 c=64` `66.08 C` 领先 **`+13.40` 分**；距 `DP=8 c=112` `83.25 A` 仅差 `3.77` 分）；
+   - 当并发升至 `c=96/112` 时，3 卡 Decode 池在 `high_tidal_phase_shift` 率先饱和（SLA `83.1% -> 75.0% -> 71.9%`），但 `5P+3D c=96` 在吞吐（`78.8 vs 70.2`）与能效（`92.0 vs 75.3`）上反超同并发 `DP=8 c=96`。
+   - **H800 VLM PD 必踩 3 项排雷**：(a) `vLLM 0.1.dev26393` `qwen3_vl.py` 在 PD 模式下遇到 `text-first` 多模态请求会触发张量维度崩溃，统一为 `image-first` 后 `60/60 HTTP 200`（NIXL 实测 `5,806 MB/s`，MTP 接受长度 `2.64`）；(b) PD Prefill 请求必须注入 `min_tokens=1` 且路由侧处理 `kv_transfer_params: null` 短路，否则首 token 即 `EOS` 时不导出 KV 导致 Decode 报错；(c) 换臂清场必须加 `pkill -9 -f 'VLLM::'` 清理孤儿 `EngineCore` 子进程防止显存残留。
+
+2. **Atlas A5 vs Atlas A3 的 `TPOT-Donor` 跨代标定律与三点饱和包络**：
+   - `AUTO_REBIND_TPOT_DONOR_RATIO=0.55` 在 Atlas A3（实测 `TPOT ~19–22ms` vs `35ms SLO`，阈值 `19.25ms`）上精准触发余量捐赠，助 A3 首破 `A` 级（`80.75 A`）；但在 Atlas A5（实测 `TPOT ~10.5ms` vs `25ms SLO`，阈值 `13.75ms`）上因 Decode 始终低于阈值而过度将 Decode 捐给 Prefill，**A5 必须将 `TPOT_DONOR` 置为 `0`**。
+   - 修正 `TPOT_DONOR=0` 后，A5 在 `c=96 / 112 / 128` 完成三点饱和包络实证（`saturation_probe v1.1.0`，`bracket_gap=2 req/die`，`ceiling_verified=true`）：
+     - `c=96` (`12/die`): `SLA 77.4%`, `goodput/die=2.99`；
+     - `c=112` (`14/die`, **Goodput Peak**): `80.50 A`, `goodput/die=3.45`（`adv_longctx_rag 31.00 QPS 100%`, `adv_multimodal 49.33 QPS 97.5%`, `basic_short_chat 51.73 QPS`）；
+     - `c=128` (`16/die`, **Overload Cliff**): `marginal_gain=-0.515`，短对话 SLA 掉 `-19pp`（`96.0% -> 77.0%`），多模态掉 `-37pp`（`97.5% -> 60.6%`）。
+
+3. **Atlas A3 Nightly `12-27` 反过时复验与 `--enforce-eager` Prefill `TextGR FRACTAL_NZ` 死显存**：
+   - 社区 `nightly-releases-v0.35.0rc-a3-20261227`（`07fc5979f170`）仍缺失 `#28296` QSA draft decode metadata、`QSA-META-TRITON`、`GDN_PREFILL_VFIRST_FALSE` 与 `MTP_BUF_OUTSIDE_COMPILE`，未移植前综合分回退 `-7.14` 分；移植后 Decode 吞吐与多模态（`79.9% / 10.73 QPS`）优于 `12-25` 基线。
+   - 发现 `hc_fused.py::prepare_textgr_nz_weights()` 在 `--enforce-eager` Prefill 实例上无条件为 81 个 TextGR 模块转换并驻留 `700,448,768 bytes`（`668 MiB`）`FRACTAL_NZ` 权重副本，而 eager 模式下 ACLGraph 永不触发该路径；跳过转换即可零精度损失回收 Prefill KV HBM。
+
+## 2. 负优化与无收益反例（必录 4 要素）
+
+### 反例 A：6P+2D 小池硬泳道隔离（单向 / 双向存在门控 `LONG_REQUEST_TOKEN_THRESHOLD=10000`）
+- **完整配置**：Atlas A3 8x 910C，`6P+2D`，`Qwen4-35B-A3B-W4A8`，`CC-Bench v2.1 c=48`，在 Rust 路由器中为 `>10K` 长请求预留 `2` 个专用 Prefill 槽位（先测单向预留 `S10`，再升级为仅在短/长请求同时在途时触发的双向门控 `S11`）。
+- **观测结果**：单向隔离虽将 `high_mixed_interference` 推至 `88.5%`，但令纯长请求场景 `high_hotspot_skew` 暴跌至 `6–19%`、`high_tidal` TTFT 恶化至 `22.6s`；升级为双向存在门控（`short_lane_active > 0 && long_lane_active > 0`）后纯长饥饿明显缓解（`high_hotspot -> 40.6%`、`high_tidal -> 9.79s`），但综合分仍较基线 `S9` 净亏 **`-6.86` 分**（`73.89 B` vs `80.75 A`），`high_hotspot_skew` 均值仍仅 `31.2%` vs `47.2%`。
+- **物理根因**：6 卡 Prefill 池规模偏小，硬划分出 2–3 卡专用槽后，只要出现零星并发短请求即把长请求吞吐砍半，**统计复用损失超过消除队头阻塞的收益**。
+- **工程边界**：硬泳道隔离在 `P <= 6` 的中小池保持默认关闭（`LONG_REQUEST_TOKEN_THRESHOLD=0`），仅建议在 `P >= 16` 的超大规模集群且确认存在 `>64K` 极端长尾混合流量时按需开启。
+
+### 反例 B：在 Atlas A5 上照搬 A3 的 `AUTO_SJF_PRIORITY=0` (`FCFS`) 替代 `priority`
+- **完整配置**：Atlas A5 8x 950DT，`5P+3D + EC(2GB)`，`c=96 / 112`，对比 `sched_policy=priority + AUTO_SJF_PRIORITY=1`（`S6v2`）与 `sched_policy=fcfs + AUTO_SJF_PRIORITY=0`（`S6v3`）。
+- **观测结果**：切回 `FCFS` 虽将 `basic_batch_decode` TTFT95 从 `1455ms` 降至 `1073ms`、`basic_short_chat` 提升至 `53.31 QPS`，但 `high_mixed_interference` 剧烈回退（`c=112: 83.3% -> 77.2%`；`c=96: 78.8% -> 58.7%`），综合分分别净亏 **`-2.86` 分**（`80.47 -> 77.61`）与 **`-4.35` 分**（`76.76 -> 72.41`）。
+- **结论**：A5 在高并发混合场景下仍需保留 Rust `Auto-SJF` 优先级调度。
+
+### 反例 C：Atlas A5 (`950DT`) 上盲套 `ECCPUConnector` (`ec_cpu_bytes=2GB`) 导致 TPOT 恶化与 `-3.86` 分回退
+- **完整配置**：Atlas A5 8x 950DT，`5P+3D + Auto-SJF + Zipf(0.33/0.22) + TPOT_DONOR=0`，`c=112`，严格单变量对比 `ec_cpu_bytes=2147483648`（`S6v2`）与 `ec_cpu_bytes=0`（`S6v4`）。
+- **观测结果**：关闭 `ECCPUConnector` 后，A5 内部综合分从 `80.41 (A)` 跃升至 **`84.27 (A, medium)`（`+3.86` 分）**，跨硬件总榜首破 `B` 级（`69.87 C -> 72.15 B`）：
+  - `high_mixed_interference`: `83.3% / 28.36 QPS / TTFT95 2158ms` -> **`93.3% / 33.13 QPS / TTFT95 1642ms`**（`+10.0pp` SLA、`+16.8%` QPS）；
+  - `high_hotspot_skew`: `45.2% / 13.96 QPS / TPOT95 18.2ms` -> **`53.1% / 18.60 QPS / TPOT95 11.5ms`**（`+33.2%` QPS、TPOT 骤降 `-6.7ms`）；
+  - `adv_multimodal`: `97.5% / 49.33 QPS` vs **`97.6% / 48.72 QPS`**（零损持平）。
+- **物理根因**：Ascend 950DT 的 ViT 编码器本身极快，引入 `ECCPUConnector` 反而制造了额外的 CPU 序列化与 H2D/D2H 拷贝争抢，拖慢 Decode 主循环（`TPOT 11.5ms -> 18.2ms`）。**跨代铁律：A5 必须关闭 `ECCPUConnector`（`ec_cpu_bytes=0`）**，保留 `Auto-SJF + Zipf(0.33) + TPOT_DONOR=0`。
+
+## 3. 验证与复现
+
+- 饱和度三点包络校验：`python3 -m infer_rsi.bench.saturation_probe --hardware atlas_a5_950dt_8die_5p3d --model qwen4_35b_a3b --from-scorecards <c96.json> <c112.json> <c128.json>` -> 输出 `ceiling_verified: true, bracket_gap_per_die: 2.0`。
+- TextGR NZ 跳过验证：Prefill 日志不再出现 `Prepared TextGR FRACTAL_NZ copies for 81 modules (700448768 bytes)`，Decode 正常保留该行。
