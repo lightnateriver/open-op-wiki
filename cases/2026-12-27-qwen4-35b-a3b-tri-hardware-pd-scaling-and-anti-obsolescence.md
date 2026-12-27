@@ -36,7 +36,14 @@ sources: []
 
 3. **Atlas A3 Nightly `12-27` 反过时复验与 `--enforce-eager` Prefill `TextGR FRACTAL_NZ` 死显存**：
    - 社区 `nightly-releases-v0.35.0rc-a3-20261227`（`07fc5979f170`）仍缺失 `#28296` QSA draft decode metadata、`QSA-META-TRITON`、`GDN_PREFILL_VFIRST_FALSE` 与 `MTP_BUF_OUTSIDE_COMPILE`，未移植前综合分回退 `-7.14` 分；移植后 Decode 吞吐与多模态（`79.9% / 10.73 QPS`）优于 `12-25` 基线。
-   - 发现 `hc_fused.py::prepare_textgr_nz_weights()` 在 `--enforce-eager` Prefill 实例上无条件为 81 个 TextGR 模块转换并驻留 `700,448,768 bytes`（`668 MiB`）`FRACTAL_NZ` 权重副本，而 eager 模式下 ACLGraph 永不触发该路径；跳过转换即可零精度损失回收 Prefill KV HBM。
+   - 在社区上游 `main`（尚未合入 `#28171` 持久 TextGR Prefill 前），`hc_fused.py::prepare_textgr_nz_weights()` 在 `--enforce-eager` Prefill 实例上为 81 个 TextGR 模块转换并驻留 `700,448,768 bytes`（`668 MiB`）未使用 `FRACTAL_NZ` 副本（已向上游提交 `vllm-ascend#28854`）；**关键护栏**：一旦启用 `#28171` 持久 TextGR Prefill（`prefill_min_rows=2048`），eager Prefill **会直接消费** `_textgr_nz_down/_up`，若此时盲目跳过 NZ 转换会反向导致 A5 掉 **`-7.13` 分**（`84.98 A -> 77.85 B`）、A3 掉 **`-8.78` 分**（`81.57 A -> 72.79 B`），同时给出了 `#28171` 核内优化在完整 8 场景商用负载下的最强端到端净收益证明。
+
+
+4. **跨代硬件三大物理分岔规律与官方社区 `v0.35.0rc1-a5` 锚点**：
+   - **`ECCPUConnector` 跨代反向拐点**：在 Atlas A5（950DT，ViT 极快）上关闭 `EC=0` 带来 `+3.85` 分净收益（`81.08 A -> 85.29 A`）；但在 Atlas A3（910C，ViT 约为 A5 的 1/3 速度）上关闭 `EC=0`（`S15`）反而使多模态从 `70.8%` 降至 `65.1%`、综合分大跌 **`-9.06` 分**（`81.57 A -> 72.51 B`）。结论：**A3 必须保留 `EC=2GB`，A5 必须关闭 `EC=0`**。
+   - **Atlas A3 `PREFILL_MBT=8192` 防队头阻塞定律**：在 910C（376 TFLOPS）上，`PREFILL_MBT=16384` 让单条 12K 长文独占整批 Prefill 导致短流被长文阻塞（`high_mixed_interference 59.0%`）；改为 `PREFILL_MBT=8192` 后 12K 被拆为两段，配合 `Auto-SJF` 优先级调度允许短流插队，直接将 `high_mixed_interference` 拉升 `+26.1pp`（`85.1%`）、综合分提升 **`+7.53` 分**（`74.05 B -> 81.58 A`）。
+   - **纯 Prefill 死 MTP 剪枝（`O31`）激活前置条件**：`VLLM_ASCEND_PREFILL_MTP_KV_ONLY=1` 必须与 `VLLM_ASCEND_PREFILL_MTP_ATTN_ONLY=1` 同时开启才会在 `kv_producer` 触发剪枝（实机验证在 A3 与 A5 均释放 **`1,634.7 MB`** 死 MTP MLP/`o_proj` 权重且 KV-cache 比特一致；仅传 `KV_ONLY=1` 为静默空操作）。
+   - **官方社区 `v0.35.0rc1-a5` 实测对照与 `HYBM` 排雷**：在 Atlas A5 上该社区镜像 `device_urma` PD 触发 `HYBM ConnectRank ret=-101` 建链失败，且默认 `enable_npugraph_ex=true` 会在 Decode 侧触发 `EngineDeadError`；关闭 `enable_npugraph_ex=false` 后 `DP=8 Stock (c=96)` 0 错收口得分 **`29.45 (D)`**（对比我方完整栈 `85.34 A`，纯软件附加值 **`+55.89` 分 / `2.90x` 综合 / `6.27x` 单卡有效承载**）。
 
 ## 2. 负优化与无收益反例（必录 4 要素）
 
