@@ -50,6 +50,7 @@ sources: []
    - **Atlas A5 `FastTidal (sustain=4, cooldown=4, d_reqs=24)` + `O31` 吞吐反超 H800**：将潮汐响应窗口由 `8/10` 减半至 `4/4` 并将 Decode 过载阈值锁定在 `d_reqs=24` 甜点（`d=18` 过早切 P 损潮汐、`d=32` 偏慢），使 A5 `S13c @ c=112` 在跨硬件全局总榜上单卡有效吞吐（**`85.6 A`**）首次正式反超 `NVIDIA 8x H800 DP=8 Stock`（`84.9 A`），且 `S14c @ c=120` 零错达 `84.21 (A)`（`Eff=98.9`）。
    - **弹性摇摆池宽度定律（`SWING_COUNT=3` vs `4`）**：在 8 卡 A5 池中扩至 `SWING_COUNT=4`（`3P+4B+1D`）虽将单点 `high_tidal` 推至 `58.9% / 11.34 QPS`（r3 `66.4%`），但 `MIN_D=1` 导致 `basic_short_chat` 跌至 `84.5% / 38.4 QPS`、`MIN_P=3` 导致 `adv_multimodal` 跌至 `85.0%`；**8 卡集群最优弹性边界锁定为 `SWING_COUNT=3, MIN_P=4, MIN_D=2`**。
    - **多模态 ViT ACLGraph（`cudagraph_mm_encoder=true`）与 `MTP_W8A8_MOE=1`**：A5 开启 `cudagraph_mm_encoder` 刷新多模态纪录（`98.2% / 52.65 QPS / TPOT95 9.82ms`）；`MTP_W8A8_MOE=1` 释放 `~804 MB` KV 显存并提速 `batch_decode`（A5 r3 `100% / 19.45 QPS`、A3 多模态 `81.9% / 11.04 QPS`），但在高复杂度热点/潮汐下略微降低草稿接受率，保持 `opt-in` 供显存受限或批量解码场景选用。
+   - **Atlas A3（910C）四点并发包络与全量 2,374 题 MME 无损认证**：在 `S25/S26r` 栈上完成 `c=48/56/64/72` 四点实测（`bracket_gap=1 req/die, ceiling_verified=true`）及 3 连 A 级复验：`c=48` SLA 最优（`S26r 81.90 A`，`S30 prefill_min=1024 80.92 A medium` 为 A3 首例高置信度 A 级）；`c=64` 有效吞吐拐点（`S29 79.01 B medium`，较旧榜 `+4.40` 分，短对话 `15.54 QPS`、长文 RAG `100% / 10.31 QPS`，全局能效 `75.5` 领先 A5 `55.6`）；`c=72` 步入多模态悬崖（`38.4% @ TTFT95 1030ms`）。同栈 `S31` 全量 2,374 题 MME（`enable_thinking=false`）实测 **`2191.74 / 2800`**（`Perception=1533.88, Cognition=657.86, macro_acc=85.26%, errors=0`），高于冻结 `G0` Pure Stock 三连均值（`2186.23 ± 11.85`）`+0.46σ`，稳居 `±2σ [2162.5, 2209.9]` 无损带中心，14 项分项全健康。
 
 ## 2. 负优化与无收益反例（必录 4 要素）
 
