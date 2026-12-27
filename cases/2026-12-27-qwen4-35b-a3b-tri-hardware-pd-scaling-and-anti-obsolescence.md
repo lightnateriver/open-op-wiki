@@ -43,7 +43,13 @@ sources: []
    - **`ECCPUConnector` 跨代反向拐点**：在 Atlas A5（950DT，ViT 极快）上关闭 `EC=0` 带来 `+3.85` 分净收益（`81.08 A -> 85.29 A`）；但在 Atlas A3（910C，ViT 约为 A5 的 1/3 速度）上关闭 `EC=0`（`S15`）反而使多模态从 `70.8%` 降至 `65.1%`、综合分大跌 **`-9.06` 分**（`81.57 A -> 72.51 B`）。结论：**A3 必须保留 `EC=2GB`，A5 必须关闭 `EC=0`**。
    - **Atlas A3 `PREFILL_MBT=8192` 防队头阻塞定律**：在 910C（376 TFLOPS）上，`PREFILL_MBT=16384` 让单条 12K 长文独占整批 Prefill 导致短流被长文阻塞（`high_mixed_interference 59.0%`）；改为 `PREFILL_MBT=8192` 后 12K 被拆为两段，配合 `Auto-SJF` 优先级调度允许短流插队，直接将 `high_mixed_interference` 拉升 `+26.1pp`（`85.1%`）、综合分提升 **`+7.53` 分**（`74.05 B -> 81.58 A`）。
    - **纯 Prefill 死 MTP 剪枝（`O31`）激活前置条件**：`VLLM_ASCEND_PREFILL_MTP_KV_ONLY=1` 必须与 `VLLM_ASCEND_PREFILL_MTP_ATTN_ONLY=1` 同时开启才会在 `kv_producer` 触发剪枝（实机验证在 A3 与 A5 均释放 **`1,634.7 MB`** 死 MTP MLP/`o_proj` 权重且 KV-cache 比特一致；仅传 `KV_ONLY=1` 为静默空操作）。
-   - **官方社区 `v0.35.0rc1-a5` 实测对照与 `HYBM` 排雷**：在 Atlas A5 上该社区镜像 `device_urma` PD 触发 `HYBM ConnectRank ret=-101` 建链失败，且默认 `enable_npugraph_ex=true` 会在 Decode 侧触发 `EngineDeadError`；关闭 `enable_npugraph_ex=false` 后 `DP=8 Stock (c=96)` 0 错收口得分 **`29.45 (D)`**（对比我方完整栈 `85.34 A`，纯软件附加值 **`+55.89` 分 / `2.90x` 综合 / `6.27x` 单卡有效承载**）。
+   - **官方社区 `v0.35.0rc1-a5` 实测对照与 `HYBM` 排雷**：在 Atlas A5 上该社区镜像 `device_urma` PD 触发 `HYBM ConnectRank ret=-101` 建链失败，且默认 `enable_npugraph_ex=true` 会在 Decode 侧触发 `EngineDeadError`；关闭 `enable_npugraph_ex=false` 后 `DP=8 Stock (c=96)` 0 错收口得分 **`29.02 (D)`**（对比我方完整栈 `S14c 84.21 A`，纯软件附加值 **`+55.19` 分 / `2.90x` 综合 / `6.57x` 单卡有效承载**）。
+
+5. **Atlas A3 `#28171` Persistent TextGR 首次校准、A5 `FastTidal (4,4,d=24)` 吞吐反超 H800 与弹性边界定律**：
+   - **Atlas A3（910C）首次校准 `#28171` Persistent 2D-burst TextGR（`prefill_min_rows=2048, max_rows=1024`）**：单变量开启后将 A3 `c=48` 综合分由 `78.77 (B)` 拉升至 `80.71 (A)`（`+1.94` 分，7/8 子集提速）；叠加 `O31` 并关闭 `PR #26460`（见反例 D）后 **`S25` 达 `80.53 (A)`**（全场唯一 A 级，较 `S9 79.25 B` 净增 `+1.28` 分；`adv_multimodal` 从 `70.8% / 9.46 QPS` 跃升至 **`87.2% / 11.58 QPS`**、单轮峰值 `100.0% / 13.27 QPS`，`high_tidal` 达 `51.4% / 3.12 QPS`）。
+   - **Atlas A5 `FastTidal (sustain=4, cooldown=4, d_reqs=24)` + `O31` 吞吐反超 H800**：将潮汐响应窗口由 `8/10` 减半至 `4/4` 并将 Decode 过载阈值锁定在 `d_reqs=24` 甜点（`d=18` 过早切 P 损潮汐、`d=32` 偏慢），使 A5 `S13c @ c=112` 在跨硬件全局总榜上单卡有效吞吐（**`85.6 A`**）首次正式反超 `NVIDIA 8x H800 DP=8 Stock`（`84.9 A`），且 `S14c @ c=120` 零错达 `84.21 (A)`（`Eff=98.9`）。
+   - **弹性摇摆池宽度定律（`SWING_COUNT=3` vs `4`）**：在 8 卡 A5 池中扩至 `SWING_COUNT=4`（`3P+4B+1D`）虽将单点 `high_tidal` 推至 `58.9% / 11.34 QPS`（r3 `66.4%`），但 `MIN_D=1` 导致 `basic_short_chat` 跌至 `84.5% / 38.4 QPS`、`MIN_P=3` 导致 `adv_multimodal` 跌至 `85.0%`；**8 卡集群最优弹性边界锁定为 `SWING_COUNT=3, MIN_P=4, MIN_D=2`**。
+   - **多模态 ViT ACLGraph（`cudagraph_mm_encoder=true`）与 `MTP_W8A8_MOE=1`**：A5 开启 `cudagraph_mm_encoder` 刷新多模态纪录（`98.2% / 52.65 QPS / TPOT95 9.82ms`）；`MTP_W8A8_MOE=1` 释放 `~804 MB` KV 显存并提速 `batch_decode`（A5 r3 `100% / 19.45 QPS`、A3 多模态 `81.9% / 11.04 QPS`），但在高复杂度热点/潮汐下略微降低草稿接受率，保持 `opt-in` 供显存受限或批量解码场景选用。
 
 ## 2. 负优化与无收益反例（必录 4 要素）
 
@@ -65,6 +71,12 @@ sources: []
   - `high_hotspot_skew`: `45.2% / 13.96 QPS / TPOT95 18.2ms` -> **`53.1% / 18.60 QPS / TPOT95 11.5ms`**（`+33.2%` QPS、TPOT 骤降 `-6.7ms`）；
   - `adv_multimodal`: `97.5% / 49.33 QPS` vs **`97.6% / 48.72 QPS`**（零损持平）。
 - **物理根因**：Ascend 950DT 的 ViT 编码器本身极快，引入 `ECCPUConnector` 反而制造了额外的 CPU 序列化与 H2D/D2H 拷贝争抢，拖慢 Decode 主循环（`TPOT 11.5ms -> 18.2ms`）。**跨代铁律：A5 必须关闭 `ECCPUConnector`（`ec_cpu_bytes=0`）**，保留 `Auto-SJF + Zipf(0.33) + TPOT_DONOR=0`。
+
+### 反例 D：Atlas A3（910C）盲开 `PR #26460`（`gdn_internal_prefill_checkpoints`）与 `multistream_overlap`（`kv_both`）导致综合分倒退
+- **完整配置**：Atlas A3 8x 910C，`6P+2D + O31 + #28171 Persistent TextGR (2048/1024) + MBT=8192 + EC=2GB`，`c=48`，分别做严格单变量对比：(1) `gdn_internal_prefill_checkpoints=true`（`S22`）vs `false`（`S25`）；(2) `multistream_overlap_shared_expert=true`（`S23`）vs `false`（`S22`）。
+- **观测结果**：(1) 开启 `gdn_internal_prefill_checkpoints` 虽小幅拉升纯潮汐，但令 `high_mixed_interference` 与 `high_hotspot_skew` 双双掉点 `-5.9pp`，关闭后 `S25` 立即净涨 **`+1.75` 分**（`78.77 B -> 80.53 A`）；(2) 在 `kv_both` 摇摆卡上开启 `multistream_overlap` 虽压低 Decode TPOT（`batch_decode 18.04ms`），但 Prefill 分块期间引发流争用导致综合分掉 **`-2.16` 分**（`80.49 A -> 78.33 B`）。
+- **物理根因**：(1) 重复前缀混跑场景下每块写入内部 GDN checkpoint 的带宽写放大抵消了回放收益；(2) `kv_both` 卡在 Prefill 阶段算力已饱和，共享专家双流并行反而放大竞争。
+- **工程边界**：Atlas A3 默认保持 `gdn_internal_prefill_checkpoints=false` 与 `multistream_overlap_shared_expert=false`（均留作 `opt-in`）。
 
 ## 3. 验证与复现
 
