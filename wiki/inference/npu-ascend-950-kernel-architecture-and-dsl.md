@@ -11,13 +11,14 @@ hardware: "Ascend 950 系列（950PR / 950DT / Atlas 350，NpuArch=3510 / AIC-C-
 stack: "CANN 9.2–9.3 / bisheng (--npu-arch=dav-3510) / Ascend C (5-layer API) / CANNBot-DSL 0.8.5 / CATLASS v2.3 / TileLang-Ascend / Triton-Ascend 3.6 / PyPTO / DeepJIT"
 os_env: "Linux (Ascend 950 容器，需透传 /dev/ubcore /dev/uburma /dev/ubagg /dev/ummu)"
 status: seed
-updated: 2026-12-23
+updated: 2026-12-28
 tags: [950, arch35, dav-3510, ascendc, cannbot-dsl, cce, simt, regbase, fixpipe, mte2, aclgraph, deepjit, debugging, prc-rules]
 sources:
   - raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md
   - raw/2026-12-23-inference-ascend950-cannbot-dsl-notes.md
   - cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md
   - cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md
+  - cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md
 ---
 
 # Ascend 950（`dav-3510`）算子微架构、五层 API/DSL 选型、编译接入与排障规范
@@ -64,8 +65,8 @@ sources:
   3. **进 `ACLGraph`/`NPUGraph` 7 契约**：捕图前完成预编译预加载；图内零 `.item()`/`.cpu()`/流同步；固定已预热的 `workspace`/`tiling_dev` 设备地址且图内禁改入参与 Tiling 内容；注册 `@torch.library.register_fake`；图内 `torch.autocast(..., cache_enabled=False)`；**禁同时设 `TASK_QUEUE_ENABLE=2` 或 `ASCEND_LAUNCH_BLOCKING=1`**。
 
 ### 3. 崩溃 / 死锁 / 掉精法医级速查与精度分级模型
-- **高频错误码第一嫌疑**：`507035`（UB 非 32B 对齐 / `DataCopyPad` pad `>32 B` / SIMT pointer-passed UB 偏移 `≥8192 B` / UB 溢出）；`507015`（漏 `SetSysWorkspaceForce` / 误用 `ccec` / `copy_*_align_v2` 步长反序 / `LoopLM` FP8 scale 未 32B 对齐）；`507014/507046`（**L1 `>512 KB` 静默挂死** / MIX 1:2 `Mode 4` 漏 `+16` / AIV 空半区漏 Ring 握手 / `SyncAll` 传入 `blockDim > num_aic` / `Alloc/Free` 或 `EnQue/DeQue` 不配对）；`169`（`Fixpipe` 漏 `quantPre`）；`334`（SIMT 写 OPP `workspace`）；`EE1017`（SIMT SharedMem `>216 KB`）；`EZ1001`（SIMT VF 调非内联外部函数或自定义 OPP 晚于 CANN 快照加载）；`107000`（`dynUBufSize > 248 KB`）；`CANNBot-DSL` 专属诊断码 `EZ6xxx`（`EZ6204` 片上溢出、`EZ6401` 缺预编译产物、`EZ6502` 设备/通信异常）。
-- **抓虫工具链**：`ASCEND_SLOG_PRINT_TO_STDOUT=1` 抓 `plog` 异常 PC → `tool-npu-objdump` 反汇编定位崩溃指令；`mssanitizer --tool=memcheck`（编译加 `-g`，独立 ACL demo 绕开 PyTorch 内存池漏报）；A5 支持 **L1 `DumpTensor`** 与 `__simd_vf__` 内 `printf`/`reg dump`；SIMT 编译加 `--cce-res-usage` 确认 `spill == 0` 且 `nm -C kernel.o | grep -c simt_` 非零；`npusim` 替代旧 `msopprof simulator`。
+- **高频错误码第一嫌疑**：`507035`（UB 非 32B 对齐 / `DataCopyPad` pad `>32 B` / SIMT pointer-passed UB 偏移 `≥8192 B` / UB 溢出）；`507015`（漏 `SetSysWorkspaceForce` / 误用 `ccec` / BF16 `BN=256` 占 `64 KB` 爆 L0B DB 单槽 `32 KB` / `copy_*_align_v2` 步长反序 / `LoopLM` FP8 scale 未 32B 对齐）；`507014/507046`（**L1 `>512 KB` 静默挂死** / MIX 1:2 `Mode 4` 漏 `+16` / AIV 空半区漏 Ring 握手 / `SyncAll` 传入 `blockDim > num_aic` / `Alloc/Free` 或 `EnQue/DeQue` 不配对）；`169`（`Fixpipe` 漏 `quantPre` 或 `dualDstCtl != 0` 与 `quantPre != NoQuant` 冲突）；**`330`**（`ccec 9.3` 大 `__simd_vf__` W-reg 溢出静默生成非法指令 `02000586 <unknown>`，拆精简双 VF + 尾块掩码外提）；`334`（SIMT 写 OPP `workspace`）；`EE1017`（SIMT SharedMem `>216 KB`）；`EZ1001`（SIMT VF 调非内联外部函数或自定义 OPP 晚于 CANN 快照加载）；`107000`（`dynUBufSize > 248 KB`）；`CANNBot-DSL` 专属诊断码 `EZ6xxx`（`EZ6204` 片上溢出、`EZ6401` 缺预编译产物、`EZ6502` 设备/通信异常）。
+- **抓虫工具链**：`ASCEND_SLOG_PRINT_TO_STDOUT=1` 抓 `plog` 异常 PC → `tool-npu-objdump` 反汇编定位崩溃指令；每次编译含大 `__simd_vf__` 的 950 核后必跑 **`llvm-objdump -d device.o | grep -c "<unknown>"` 验 `0`** 防 `ccec 9.3` `02000586`（`errcode 330`）；`mssanitizer --tool=memcheck`（编译加 `-g`，独立 ACL demo 绕开 PyTorch 内存池漏报）；A5 支持 **L1 `DumpTensor`** 与 `__simd_vf__` 内 `printf`/`reg dump`；SIMT 编译加 `--cce-res-usage` 确认 `spill == 0` 且 `nm -C kernel.o | grep -c simt_` 非零；`npusim` 替代旧 `msopprof simulator`。
 
 ## 何时别用与无收益场景（When NOT to use / No-Gain）
 
@@ -78,6 +79,7 @@ sources:
 - **尾块减法取负隐蔽越界 & Scan/Reduce Bank 冲突**：尾块长度严禁用无 `CeilDiv` 保证的 `upper - (n-1)*former` 反推（易取负越界写相邻 GM，单跑 PASS 但 `msprof` 多 launch 炸 mismatch），须按全局 `[start, end)` 做 `clamp`；Scan/Reduce 段长取 2 的幂撞 UB Bank 冲突（512 B / Bank Group 周期）相对非 2 的幂安全段长实测慢 **`5.5×`**；FP16 `eps < 6.10e-5` 撞 Subnormal FTZ 被硬件冲零致 `NaN`（须升 FP32 计算）。
 - **Scalar DCache 同行覆写、同流水 WAW 与 AIV 空半区 Ring 死锁**：跨核经 Scalar DCache 写同一 64 B Cache Line 不同字节会因整行回写静默互覆（须按行对齐配 `dcci`/`dci` 或改 `load_bypass`/`store_bypass`）；同流水重叠写（如 MTE2 清零后局部写入）漏单流水屏障会清零反杀有效数据；MIX 1:2 `L0C→UB` 跨核 Ring 下 AIV 跳过空半区握手直接永久死锁。
 - **`CANNBot-DSL` 适用边界与同步盲区**：仅支持 Ascend 950 + CANN `≥9.2.0`；PyPI wheel 缺 `_comm_native`/`libaiv_comm`（通信融合核须挂 CANN Toolkit 目录）；`Buffer`/`RingBuffer` 自动同步**不覆盖** GM workspace、手动重叠地址、特殊寄存器、同流水 WAW 及 VF 内重叠 UB（`vmem_bar`）；纯 SIMT 与 AI CPU 不参与 `SuperKernel` 融合；`disablepipes` 屏蔽单流水差值因重叠不可直当搬运纯耗时。
+- **本机 950 DT Ascend C 编译与 L0B/Fixpipe 硬坑（单变量实证）**：大 `__simd_vf__` 触发 `ccec 9.3` W-reg 溢出静默生成非法指令 `02000586 <unknown>`（运行报 `errcode 330`，须拆精简双 VF + 外提尾块掩码并经 `llvm-objdump` 门禁验 `0`）；BF16 `BN=256` 占 `64 KB` 超 L0B DB 单槽 `32 KB` 报 `507015`（8-bit 才可用 `BN=256`）；Fixpipe `dualDstCtl != 0` 禁开 `quantPre != NoQuant`（`169`），且拆 2 次 `QF322F32_PRE` 串行发 FP32 反慢 **`+2.93 ms`**（见 [2026-12-28 实权全栈复盘](../../cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md)）。
 
 ## 验证方式与观测指标（How to verify）
 - **静态门禁**：过 CANNBot `ascendc_static_check.py` 13 规则与 `PRC-*` 检查，核验 `--cce-res-usage` `spill == 0`、`VLOOP` 硬件循环未退化为 `RV_SJUMPI` 软循环、L1 静态总占用 `≤ 512 KB`。
@@ -86,4 +88,4 @@ sources:
 ## 实证案例与关联条目
 - 关联硬件卡：[Ascend 950 硬件约束档案](../hardware/ascend-950.md)
 - 关联技术页：[Ascend 950 Attention / MoE / Vector 融合与反向模式](npu-ascend-950-attention-moe-and-fusion-patterns.md) · [Ascend 融合算子数值合同与生命周期](npu-ascend-operator-numerics-and-async-contracts.md) · [Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md) · [昇腾官方生态与 Agent 工具链导览](../system/npu-ascend-official-ecosystem-and-agent-tooling.md)
-- 关联案例与溯源：[Ascend 950 全生态调研与四桶盘点](../../cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md) · [8×950 DT SP=8 多模态消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md) · [调研证据登记](../../raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md) · [CANNBot-DSL 0.8.5 调研笔记](../../raw/2026-12-23-inference-ascend950-cannbot-dsl-notes.md)
+- 关联案例与溯源：[8×950 DT 实权全栈优化与 Ascend C M1–M6 Attention 复盘](../../cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md) · [Ascend 950 全生态调研与四桶盘点](../../cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md) · [8×950 DT SP=8 多模态消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md) · [调研证据登记](../../raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md) · [CANNBot-DSL 0.8.5 调研笔记](../../raw/2026-12-23-inference-ascend950-cannbot-dsl-notes.md)

@@ -11,10 +11,11 @@ hardware: "Ascend 910B系列、910C 与 950 DT（Ascend950DT_9582），已测范
 stack: "Ascend C / PyTorch 2.10–2.13 / torch_npu / CANN 9.1、9.2.1 或 9.3.0.P253；各案例独立匹配"
 os_env: "Linux aarch64 (910B/910C) / Linux (950 DT)"
 status: verified
-updated: 2026-12-23
+updated: 2026-12-28
 sources:
   - cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md
   - cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md
+  - cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md
 ---
 
 # Ascend 三平台 W8A8 GEMM 的布局、动态 M 与整网收益边界
@@ -36,7 +37,7 @@ INT8 ND输入、静态INT8 NZ权重、FP32通道与token scale，INT32累加后�
 | 910B1 | 32实际输入API回放、8个完整模型格 | 模型降时范围含-0.49%，不能声称全正 |
 | 910B3 | 32实际输入API回放、8个完整模型格 | 模型降时范围含-1.98%；新stage布局有M负区域 |
 | 910C | 28实际输入API回放、7个完整模型格 | 另一最大例未完成；CANN9.2.1/post7库不跨ABI使用 |
-| 950 (`Ascend950DT_9582`, CANN `9.3.0.P253`) | 单层 `5120×5376→28672` 微基准（vs BF16 `3.661 ms`）+ 8 卡 SP=8 768p 20-step 随机权重整网消融 | **硬件强制 ND（`allow_internal_format=False`，禁 `FRACTAL_NZ` format 29）**：原生 ND 单层 INT8 `1.91×`（`53.3 dB`）、MXFP8 `1.96×`（`npu_swiglu_mx_quant`+Down `2.05×`）、**MXFP4 UOS（`scale_alg=2`）`3.70×`**（相对 `S1_5` DiT 降 `-23.30%`、显存 `-26.36 GiB` Alloc）；MXFP4 Dual-Scale 较 UOS 整网 20-step 反慢 `+6.58%`（单步中位 `+6.66%`）且降 `-0.49 dB`，W4A8 单层仅 `1.42×`；`npu_dynamic_mx_quant` 返回 3D `(N, ceil(K/64), 2)` uint8 scale |
+| 950 (`Ascend950DT_9582`, CANN `9.3.0.P253`) | 单层 `5120×5376→28672` 微基准（vs BF16 `3.661 ms`）+ 8 卡 SP=8 768p 随机权重 + **真实权重 24 格全量消融与 Serving 对照** | **硬件强制 ND（`allow_internal_format=False`，禁 `FRACTAL_NZ` format 29）**：原生 ND 单层 INT8 `1.91×`（`53.3 dB`，实权整网 `QuantBatchMatmulV3` `mac=99%` 已贴屋顶线，Serving 8-bit 优于 MXFP8 `26.22` vs `26.52 s`）、MXFP8 `1.96×`（`npu_swiglu_mx_quant`+Down `2.05×`）、**MXFP4 UOS（`scale_alg=2`）`3.70×`**（相对 `S1_5` 随机权重 DiT 降 `-23.30%`，**但实权多模态扩散下全层/中段 40 层 W4A4 因偏糊画质不达标退回纯 INT8**）；MXFP4 Dual-Scale 较 UOS 整网反慢 `+6.58%` 且降 `-0.49 dB`；**实权 W4A8 较 INT8 整网反慢 `+58.1 ms/step`（FFN `18.95` vs `17.82 s`）且 `vLat -2.25 dB`**；`npu_dynamic_mx_quant` 返回 3D `(N, ceil(K/64), 2)` uint8 scale |
 | GPU | 本页无直接实测资格 | 布局、容量、原生精度与调度重新建模 |
 
 ## 布局、缓存与分派
@@ -62,7 +63,8 @@ INT8 ND输入、静态INT8 NZ权重、FP32通道与token scale，INT32累加后�
 - **Ascend 950 DT 低比特 GEMM 选型反例（CANN `9.3.0.P253` 单变量实证）**：
   - **强转 `FRACTAL_NZ`（format 29）直接崩溃**：在 950 DT 上沿用 910B/910C 的 format 29 权重转换会在 `F.linear` 报错退出，必须按设备型号跳过；
   - **MXFP4 Dual-Scale 全面劣于 MXFP4 UOS（`scale_alg=2`）**：单层较 UOS 慢 `+22.9%`（`1.215` vs `0.989 ms`），整网 20 步 DiT 中位慢 `+6.66%`（`+68.55 ms/step`）且 Video Latent PSNR 反低 `-0.49 dB`；
-  - **MXFP4 W4A8 无性价比**：单层仅 `1.42×` vs BF16，速度远逊 W4A4 UOS（`3.70×`）且精度逊于 INT8（`1.91×`）；
+  - **MXFP4 W4A8 无性价比（微基准 + 实权整网双证）**：单层仅 `1.42×` vs BF16，实权整网相对同配置 INT8（`17.82 s / 709.4 ms`）FFN W4A8 反慢 **`+58.1 ms/step`**（`18.95 s / 767.5 ms`）、全层 W4A8 更慢至 `19.77 s / 811.8 ms` 且 `vLat` 降 `-2.25 dB`（走 865 T FP8 MAC + 权重解包开销大）；
+  - **真实权重多模态扩散 4-bit W4A4 画质边界**：虽算子层 `MXFP4 UOS` 达 `3.70×`，但在真实权重视频扩散泛化中全层 4-bit 直接触发主观明显偏糊，即便仅中段 40 层 FFN W4A4 人工通过率仍不达标，生产默认退回原生 ND INT8 W8A8（实测 `mac=99%`）+ 低比特 Attention；
   - **`npu_swiglu_mx_quant` 不支持 MXFP4 UOS**：传 `float4_e2m1fn_x2` 触发 ACL 错误 `561002`，仅可用于 MXFP8（`float8_e4m3fn`）路径。
 
 ## 验证方式与观测指标（How to verify）
@@ -73,5 +75,5 @@ INT8 ND输入、静态INT8 NZ权重、FP32通道与token scale，INT32累加后�
 
 - 关联硬件卡：[Ascend 910B 硬件约束档案](../hardware/ascend-910b.md) · [Ascend 910C 硬件约束档案](../hardware/ascend-910c.md) · [Ascend 950 硬件约束档案](../hardware/ascend-950.md)
 - 关联技术页：[Ascend 910B 稠密 INT8-PV Attention 与 Ascend C 算子开发](npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md) · [Ascend 融合算子数值合同与生命周期](npu-ascend-operator-numerics-and-async-contracts.md) · [Ascend 950 微架构、五层 API/DSL 与排障规范](npu-ascend-950-kernel-architecture-and-dsl.md) · [Ascend 950 Attention / MoE / Vector 融合与训练反向模式](npu-ascend-950-attention-moe-and-fusion-patterns.md) · [Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md)
-- 实证案例：[Ascend 三平台 W8A8 GEMM 实证](../../cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md) · [8×Ascend 950 DT 多模态扩散 SP=8 消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md)
+- 实证案例：[Ascend 三平台 W8A8 GEMM 实证](../../cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md) · [8×Ascend 950 DT 多模态扩散 SP=8 消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md) · [8×Ascend 950 DT 实权全栈优化与 192 组 Serving 复盘](../../cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md)
 - 脱敏证据摘要：[gemm 证据摘要](../../raw/2026-12-11-ascend-gemm-evidence.md)

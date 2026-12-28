@@ -11,12 +11,13 @@ hardware: "8x Ascend 910B3 (64 GiB HBM/card, 20 Cube / 40 AIV, 128 KB L0C, 192 K
 stack: "910B3: PyTorch 2.10.0 + torch_npu 2.10.0.post4 + CANN 9.1.0 + Ascend C；950 DT: PyTorch 2.13.0 + torch_npu 2.13.0.post1 + CANN 9.3.0.P253 + triton-ascend 3.6.0"
 os_env: "Linux aarch64 (910B3) / Linux (950 DT)"
 status: verified
-updated: 2026-12-23
+updated: 2026-12-28
 tags: [910b, 910b3, 950, 950dt, ascendc, triton-ascend, attention, int8-pv, mxfp8, bsa, kv-smooth, k-group, window-mask, fractal-nz, ub-bank, l0c, diffusion]
 sources:
   - cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md
   - cases/2026-12-09-ascend-910b3-dit-roofline-and-no-gain-attempts.md
   - cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md
+  - cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md
 ---
 
 # Ascend 910B 稠密 INT8-PV Attention、全形状泛化与 Ascend C 算子开发
@@ -69,7 +70,7 @@ sources:
 ### 6. 场景分界：Ascend 950 DT 原生块稀疏 vs Triton-Ascend 3.6.0 K/V-Smooth 低比特 Attention（单变量实证）
 - **条件 A（910B3 手写 Ascend C Fixpipe→UB 直通）vs 条件 B（950 DT `triton-ascend 3.6.0` 片上融合原型）**：
   - 在 950 DT（CANN `9.3.0.P253`，当前 `libopapi.so` 尚无通用 `aclnnQuantFlashAttentionScore`）上，将数学等价 **K-Smooth（$K-\bar{K}$）+ V-Smooth（$V-\bar{V}$）**（重 3.0σ K / 2.5σ V 离群值下单算子净增 **`+24.8 dB`**，`56.72 → 81.51 dB`）结合 `tl.dot_scaled(e4m3)` MXFP8 或 7-bit 无符号 INT8-PV（$P \in [0, 125]$ 零 V-bias）实现于 Triton-Ascend 3.6.0：单算子 `[1,7,38000,128]` 精度达 **`75.99 dB`（`mxfp8`）/ `80.77 dB`（`fp8`）/ `82.68 dB`（`vc_int8pv7`）**（`max_diff = 1 BF16 ULP`），SP=8 20-step（1,000 次 Attention 累积）中 `vc_int8pv7` 较同 INT8 GEMM + BF16 SDPA 仅差 **`-0.017 dB`**（`73.512 → 73.495 dB`）。
-  - 但由于 `triton-ascend 3.6.0` 在 Cube↔Vector 交界处必须经 GM workspace 中转（单层约 `+4 ms`）且核内 FP32→INT8/FP8 向量转换慢于 `vconv_f322bf16`（`+10–13 ms`），三种模式单步较 CANN 闭源 BF16 SDPA（`12.64 ms`）分别反慢 **`+19.4% / +20.0% / +78.4%`**；若要在 950 DT 稠密低比特 Attention 上超越原生 BF16 SDPA，须沿用该无损算法配方改写为 **Ascend C（`bisheng`）Fixpipe→UB 直通核**。
+  - 但由于 `triton-ascend 3.6.0` 在 Cube↔Vector 交界处必须经 GM workspace 中转（单层约 `+4 ms`）且核内 FP32→INT8/FP8 向量转换慢于 `vconv_f322bf16`（`+10–13 ms`），三种模式单步较 CANN 闭源 BF16 SDPA（`12.64 ms`）分别反慢 **`+19.4% / +20.0% / +78.4%`**；若要在 950 DT 稠密低比特 Attention 上超越原生 BF16 SDPA，须沿用该无损算法配方改写为 **Ascend C（`bisheng`）Fixpipe→UB 直通核**——后续已在本机 950 DT 实证落地（`M4.2` HiFP8 `qmax=16` + `CO2Layout::NZ BN=512` 达 `7.052 ms / 733.9 TF/s` = `1.793×`，双 `MXFP4_E2M1` `M6 v9f` 达 `5.945–6.187 ms / 874 TF/s @ 76K` = `2.04–2.38×`，`Fixpipe 97.4%`，详见 [Ascend 950 Attention/MoE 融合模式](npu-ascend-950-attention-moe-and-fusion-patterns.md) 与 [2026-12-28 实权全栈复盘](../../cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md)）。
 - **950 DT 当前生产速度路径（原生 `npu_block_sparse_attention`）**：在保留多模态前缀（文本/参考图/音频）全稠密与局部对角块的前提下，采用 **`TND` 布局 + `torch.int8` 128×128 块掩码**调用 CANN 9.3 原生 `npu_block_sparse_attention`，`sp=0` 与 BF16 SDPA 误差达 `109.7 dB`（无损），`sp=0.5 / 0.7` 使 SP=8 20-step DiT 相对稠密 MXFP4 基线 `S2_3`（`20.613 s`）降 **`-38.75% / -54.27%`**（真实权重感知稀疏上限须在真实权重就位后复核）。
 
 ## 何时别用与无收益场景（When NOT to use / No-Gain）
@@ -92,5 +93,5 @@ sources:
 ## 实证案例与关联条目
 - 关联硬件卡：[Ascend 910B 硬件约束档案](../hardware/ascend-910b.md) · [Ascend 950 硬件约束档案](../hardware/ascend-950.md)
 - 关联调度与显存页：[Ascend NPU SP 量化 All-to-All 流水、异步队列限流与显存治理](npu-ascend-sp-quanta2a-comm-overlap-and-memory.md) · [Ascend 融合算子数值合同与生命周期](npu-ascend-operator-numerics-and-async-contracts.md) · [Ascend 三平台 W8A8 GEMM 布局与分派](npu-ascend-w8a8-gemm-layout-and-dispatch.md)（与本页原生 `QuantBatchMatmulV3` 合并 QKV 负例构成场景分界） · [Ascend 950 微架构、五层 API/DSL 与排障规范](npu-ascend-950-kernel-architecture-and-dsl.md) · [Ascend 950 Attention / MoE / Vector 融合与训练反向模式](npu-ascend-950-attention-moe-and-fusion-patterns.md) · [昇腾官方生态与 Agent 工具链导览](../system/npu-ascend-official-ecosystem-and-agent-tooling.md)
-- 正向实证：[8×Ascend 910B3 多模态音视频扩散推理全链路消融与全形状泛化复盘](../../cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md) · [8×Ascend 950 DT 多模态扩散 SP=8 消融与 MXFP8/INT8-PV Attention 复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md)
+- 正向实证：[8×Ascend 910B3 多模态音视频扩散推理全链路消融与全形状泛化复盘](../../cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md) · [8×Ascend 950 DT 多模态扩散 SP=8 消融与 MXFP8/INT8-PV Attention 复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md) · [8×Ascend 950 DT 实权全栈优化与 Ascend C M1–M6 Attention 复盘](../../cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md)
 - 无收益/反例实证：[8×Ascend 910B3 长序列稠密扩散屋顶线与无收益/回滚尝试复盘](../../cases/2026-12-09-ascend-910b3-dit-roofline-and-no-gain-attempts.md)

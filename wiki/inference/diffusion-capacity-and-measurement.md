@@ -11,7 +11,7 @@ hardware: "4/8x RTX 5090；4/8x Ascend 910B/910C/950 DT，具体子型号见正�
 stack: "CUDA侧 PyTorch 2.12.0+cu130 / Triton 3.7 / SageAttention 2.2；NPU侧 torch-npu 2.10–2.13 / CANN 9.1–9.3.0.P253"
 os_env: "Linux；内核、容器与Host型号不作跨环境推断"
 status: verified
-updated: 2026-12-23
+updated: 2026-12-28
 sources:
   - cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md
   - raw/2026-12-08-diffusion-evidence-register.json
@@ -21,6 +21,7 @@ sources:
   - cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md
   - cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md
   - cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md
+  - cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md
 ---
 
 # 扩散链路的容量边界、条件缓存与测量归因
@@ -41,7 +42,7 @@ sources:
 |---|---|---|
 | `5090` | 32GB容量下视觉SP前OOM现场；组件并行数值/单步诊断；同精度GEMM逐层检查 | 单图/五图与9张极端纵图不是同容量；局部打包/选型快而整步不足1%；重叠需额外峰值预算 |
 | `910b` | 910B1共享FP16存储配对、910B3三VAE组件/VC组合与40组全形状压力矩阵实证 | B1/B2/B3标签必须独立；旧阶段清理下35项完成不认证新请求末清理策略；50步2K Veda单样本无稳定E2E收益、Spark同queue回退，详见下文；910B3下须区分`TASK_QUEUE_ENABLE=2`静态池`lag=0`与动态回退`lag>=1`防`NPUWorkspaceAllocator` OOM，常规负载（`<=146K`）全常驻而超长满载（`146K–234K`）卸载大文本编码器，超`262,144` tokens触发UB回退（详见[NPU SP队列与显存治理](npu-ascend-sp-quanta2a-comm-overlap-and-memory.md)）；CUDA算法结论不迁移 |
-| `950` | 8×Ascend 950 DT（96 GiB，CANN `9.3.0.P253`）SP=8 768p 20-step 确定性随机权重分步消融（17 组） | **测量分界**：Tiles VAE 跳过 `FRACTAL_NZ` 走 ND 实测提速 **`10.34×`**（`10.679→1.033 s`），但因后端内部走 H.264 `CRF=10` 压缩随机噪声致 `video_rgb` PSNR 虚跌至 `28.14 dB`（编码前 Latent 逐位一致 `78.89 dB`）；确定性随机权重仅用于算子时延/显存/相对 BF16 数值对拍，不可替代真实权重感知画质与块稀疏上限签核；96 GiB HBM 下低比特 DiT + 50L 文本编码器全常驻峰仅 `51.72/54.95 GiB` |
+| `950` | 8×Ascend 950 DT（96 GiB，CANN `9.3.0.P253`）SP=8 随机权重 17 组 + **真实权重 24 格 × 8 路线（192 次）+ 120 组量化色彩审计** | **测量与实权分界**：① 随机权重下 Tiles VAE 跳过 NZ 提速 `10.34×`，但内置 H.264 `CRF=10` 压缩随机噪声致 RGB-PSNR 虚跌 `28.14 dB`（编码前 Latent 一致 `78.89 dB`）；② **实权证伪 4-bit 扩散**：随机权重 `MXFP4 UOS` `57.92 dB` 看似可行，实权泛化中全层及中段 40 层 FFN W4A4 均因偏糊/通过率不足退回纯 8-bit；③ **96 GiB 服务常驻**：关闭 DLO + 惰性将 `~26 GiB` 宽 `adaln_proj` 移至普通 CPU 内存规避宿主机锁页 OOM（`EL0004`），并将 AdaLN 缓存由 `256 MiB → 2 GiB` 消除多时间步 LRU 抖动（E2E `-33% ~ -34%`）；④ **色彩修复与跨框架 SSIM 边界**：非 BF16 须配末层 AdaLN W8A8 恢复对比度/饱和度；跨框架纯 BF16 1,000 层扩散 SSIM 下界约 `0.75`（原生 Omni vs 独立），不可误判为插件掉精 |
 
 ## 单变量与Profiler证据
 
@@ -63,6 +64,11 @@ sources:
 
 CPU master、锁页副本是Host预算；H2D变快不保证进程PSS同步降低。不得把CUDA约4.52GiB/卡锁页代价标作GPU显存收益。
 
+### 4. 96 GiB Serving AdaLN 缓存 LRU 抖动与末层 AdaLN 色彩衰减（Ascend 950 DT 实权单变量实证）
+- **AdaLN 缓存容量下限（`256 MiB → 2 GiB`）**：多时间步条件任务（如 `I2VA` / `Ref2VA` 需同时缓存 3 组时间步调制表，实占 `~380–905 MiB`）在默认 `256 MiB` 上限下会每步触发 LRU 驱逐与重算；单变量扩容至 `2 GiB` 后，8 卡 950 DT 5s 单图 `Step1` E2E 由 `33.24 → 21.95 s`（`-34.0%`）、`I2VA` BF16 由 `48.47 → 32.35 s`（`-33.3%`）。
+- **末层 AdaLN W8A8 色彩/对比度修复**：当 DiT 主干切为 W8A8 + 低比特 Attention 但 `final_layer` 仍读 BF16 表（其 `mean(1+scale) ≈ 0.15–0.19`）时，实权 7 组对照出现低饱和场景尾段 `L_std=0.972×`、黑位抬升 `+0.0076`、高光压低 `-0.0311` 的发灰发淡现象；单变量切为末层 W8A8 投影（`0 ms` 开销，`23.31 → 23.23 s`）后，尾段 `L_std` 恢复至 `1.037×`、`CIELAB C*` `1.058×`、黑位/高光回归 `-0.0052 / +0.0192` 且亮色对照无过冲。
+- **高分辨率参考图面积放大效应**：在 `resize_mode=max` 下，将 5 张参考图从 `1344×768`（`1.03 MP`）换成 `2560×1440`（`3.69 MP`，像素 `3.57×`）后，同模型 `T2VA/I2VA` 耗时在 `±2%` 内不变，但 `Ref2VA-1img` 约慢 `+22%`、`Ref2VA-5img` 约慢 `1.9×–2.0×`，跨实验对比必须声明参考图原始分辨率。
+
 ## 何时别用与无收益场景（When NOT to use / No-Gain）
 
 ### 无明显收益场景
@@ -78,6 +84,8 @@ CPU master、锁页副本是Host预算；H2D变快不保证进程PSS同步降低
 - `empty_cache()`仅回收未用allocator缓存；已被活跃张量/请求引用持有的空间不会释放，更不能修复SP前的单次大申请。allocated/reserved与驱动显存分开，不凭驱动基线残留判泄露。
 - 并发条件准备会同时持有两分支工作区；之后offload并不抹掉先前重叠高水位。该实现是**联合实验**，具体收益/额外峰值只留[案例G17/F04/F05](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)，不升格为通用性能规律；默认关闭。独立NCCL组仍可能因调度次序卡死，不以“分组了”替代collective依赖审核。
 - 固定参考时间不意味着主DiT参考hidden恒定：实测50层attention/FFN gate皆非零。固定条件缓存和主DiT K/V缓存是条件A与B，不可互换。
+- **Video VAE 解码强降 BF16 & 950 DT BF16 DLO 关闭 allgather**：在 950 DT 实权下将 Video VAE 降至 BF16 仅省 `-0.08 s` 却令 `vLat` 暴跌 `-1.24 dB`（已回滚）；在 8 卡 950 DT 50 层 BF16 常驻服务中叠加 `--enable-distributed-layerwise-offload --dlo-no-use-allgather` 会因 8 rank 各自锁页完整权重（`8 × ~38.5 GiB`）触发宿主机锁页池 OOM（`aclrtMallocHostWithCfg` `EL0004`），须改用关闭 DLO + 普通 CPU 内存惰性卸载宽 `adaln_proj`。
+- **真实权重多模态扩散盲用全层/中段 4-bit W4A4**：虽在随机权重下 Latent PSNR 达 `57.92 dB`，但在真实权重多场景泛化评审中，全层 4-bit 直接触发主观明显发糊，即便仅中段 40 层 FFN W4A4（`2.41×`）在 36 格跨场景人工复核中仍因画质通过率不达标而整线回滚至纯 8-bit。
 
 ## 关键配置与落地要点
 
@@ -94,9 +102,10 @@ CPU master、锁页副本是Host预算；H2D变快不保证进程PSS同步降低
 4. 顺序保留失败和未执行记录；schema/脚本故障不算数值失败；技术、抽帧、人工口型/听音分列。一次正式请求不能冒充p50/p99。
 5. 退出核对完整进程树、各卡计算PID、Host CPU master释放及驱动基线；外部任务存在时不作全机归零断言，不清理他人任务。
 6. **区分编码前 Latent 对拍与有损视频封装（含确定性随机权重边界）**：在跨 VAE 后端切换（如 legacy → 内置 H.264 `CRF=10` 封装的 Tiles 后端）或采用确定性随机权重拉起新硬件基准时，高频随机噪声经 H.264 有损压缩后 `video_rgb` PSNR 可虚跌至 `~28 dB`（950 DT 实证编码前 Video/Audio Latent 与前一步完全逐位一致 `78.8939 / 70.7453 dB`）。跨后端数值验证必以编码前 `float64` Latent PSNR/CosSim 为第一口径；随机权重仅签核时延、显存与相对 BF16 数值一致度，感知画质与稀疏度上限必在真实权重就位后独立复核。
+7. **色彩影调四指标 + 跨框架 BF16 蝴蝶效应基线**：仅看 `PSNR/SSIM` 易漏检量化发灰或误杀跨框架无损实现——实权验收应并列核算 **`CIELAB C*`、`HSV Sat`、亮度对比度 `L_std`（全片与尾 1/3 `Late`）与黑位/高光 `Δp02 / Δp98`**（区分首帧 `VAE` 偏移与尾段 `DiT` 衰减）；跨框架（如 vLLM-Omni vs Diffusers）即使同 `seed=42` 与同抽噪配方，纯 BF16 1–2 ULP 累加顺序差异经 1,000 层扩散放大后 10 组均值 `SSIM` 即可落至 `~0.75`（原生 Omni BF16 `0.751` vs 无损插件 `0.749`，色彩均 `0.996×–1.001×`），验收 Serving 插件无损性须以**同框架原生 BF16** 为第一对照基线（10 组均值 `0.803`，强约束 5s 达 `0.969 / 36.44 dB`）。
 
 ## 来源与关联
 
-- [完整案例、四桶和数据来源](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)：S06/S12/S14/R21–R25/R35/R46；以及 910B3/910C/950 DT 实证 [8×910B3 全链路消融](../../cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md) · [Ascend 三平台 W8A8 GEMM 边界](../../cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md) · [Ascend 图捕获与异步生命周期验收](../../cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md) · [8×Ascend 950 DT 多模态扩散 SP=8 消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md)。
+- [完整案例、四桶和数据来源](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)：S06/S12/S14/R21–R25/R35/R46；以及 910B3/910C/950 DT 实证 [8×910B3 全链路消融](../../cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md) · [Ascend 三平台 W8A8 GEMM 边界](../../cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md) · [Ascend 图捕获与异步生命周期验收](../../cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md) · [8×Ascend 950 DT 多模态扩散 SP=8 消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md) · [8×Ascend 950 DT 实权全栈优化与 192 组 Serving 复盘](../../cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md)。
 - [通信和分片输出](diffusion-packed-communication-and-sharded-output.md)；[NPU SP 队列限流与显存治理](npu-ascend-sp-quanta2a-comm-overlap-and-memory.md)；[Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md)；[Blackwell精度权衡](gpu-blackwell-precision-and-vlm-quant-tradeoffs.md)；[常驻语音解码与低余量 OOM 退避](resident-decoding-and-batch-stability.md)。
 - [推理L0](../../playbooks/inference-triage.md)；[Host L0](../../playbooks/host-os-triage.md)；[5090硬件](../hardware/nvidia-5090.md)；[910B硬件](../hardware/ascend-910b.md)；[910C硬件](../hardware/ascend-910c.md)；[950硬件](../hardware/ascend-950.md)。
