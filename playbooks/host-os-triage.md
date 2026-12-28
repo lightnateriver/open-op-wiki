@@ -22,6 +22,7 @@ sources:
   - cases/2026-12-23-datalake-3000gpu-ray-controlplane-and-backpressure.md
   - cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md
   - cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md
+  - cases/2026-12-28-rtx5090-moe-audio-vllm-quant-and-spec-ablation.md
 ---
 
 # Host CPU、内存、NUMA 与操作系统瓶颈排查决策树
@@ -52,6 +53,7 @@ sources:
 | **分布式共享文件系统（NFS/SFS）热重启停顿 20–25 min、百节点 Head 报 FD 耗尽，或原生 C++ 对象存储 SDK 多线程偶发 `SIGABRT` / 子进程孤儿残留** | `py-spy` + `/proc/<pid>/io` 查共享盘 SQLite 是否执行高频随机 `json_each JOIN`、核对 `open_fds` 与连接池上限、查碎片扫描线程数与 `PR_SET_PDEATHSIG` / `killpg` 清理 | **共享盘随机 B-tree 页读延迟放大 / 无界 SQLite 连接池耗尽 FD / 原生 C++ 对象存储 SDK 嵌套线程不安全（`io-bound` / `os-sched`）** | 共享盘查重改单遍顺序扫描进内存紧凑 `uint64` 数组 + `64 MiB` cache（6.6M×3.1M 行实测 **`1.358 s`** 消 `20–25 min` 停顿）；Head 锁 8 连接池 + 256 线程上限；原生 C++ 对象存储 SDK 碎片扫描锁单线程 `workers=1`；常驻 spawner 线程设 `PR_SET_PDEATHSIG` + 无条件 `killpg` 清进程组。见 [千卡 DataLake 控制面治理](../wiki/data-pipeline/distributed-datalake-controlplane-and-io-governance.md) 与 [复盘案例](../cases/2026-12-23-datalake-3000gpu-ray-controlplane-and-backpressure.md) |
 | **Ascend 950 容器启动报 `507033 (TsdOpen failed)`，或 8 卡双 4-NPU 域 HCCL 建链报 `EI0006`** | 核查容器 `/dev/ub*` 灵衢设备节点、`--cap-add` 权限与是否残留旧 `/dev/devmm_svm`；跑 `npu-smi info -t topo` 查是否拆为 `0–3`/`4–7` 双域并核对 `HCCL_NPU_SOCKET_PORT_RANGE` | **沿用 910B 容器模板漏挂 950 灵衢设备节点 / 双 4-NPU UB 域与 `HCCL_NPU_SOCKET_PORT_RANGE=auto` 冲突（`os-sched` / `comm`）** | 补全挂载 `/dev/{ubcore,uburma,ubagg,ummu,hisi_soc_cache_mgmt}` + `--cap-add=IPC_LOCK/SYS_NICE/SYS_RESOURCE` 并移除 `/dev/devmm_svm`；双 4-NPU 域务必执行 `unset HCCL_NPU_SOCKET_PORT_RANGE`。见 [Ascend 950 硬件约束档案](../wiki/hardware/ascend-950.md) 与 [Ascend 950 全生态审计案例](../cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md) |
 | **8 卡 Ascend 950 DT 启动 BF16 分层卸载（DLO）常驻服务直接报 `aclrtMallocHostWithCfg` `EL0004`，但宿主机 `free -h` 仍有数百 GiB 可用内存** | 检查是否同时开启 `--enable-distributed-layerwise-offload --dlo-no-use-allgather --dlo-resident-layers 50`，估算 8 rank 各自锁页的 Host pinned DMA 总量（如 `8 × ~38.5 GiB`） | **每 rank 独立锁页完整 BF16 权重打爆 Ascend 宿主机锁页内存池（Pinned DMA Pool）上限，非普通系统 RAM 不足（`memory-cap`）** | 96 GiB 950 DT 直接关闭 DLO 让 50 层 DiT/文本/VAE 全常驻 HBM，仅将超大静态投影（如 `~26 GiB` 宽 AdaLN 权重）惰性移至**普通非锁页 CPU RAM**；若必须开 DLO 跑 BF16，须保留默认 allgather 切分拷贝（禁加 `--dlo-no-use-allgather`）。见 [Ascend 950 档案](../wiki/hardware/ascend-950.md) 与 [950 DT 实权全栈复盘](../cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md) |
+| **高并发 `FULL_DECODE_ONLY` CUDA Graph 推理服务无报错却稳定掉速 `2%–4%`，或 8 卡纯 DP 启动/冷启抖动** | 检查环境是否误继承训练侧 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`，并核对 8 卡是否共享同一 Triton/Inductor/FlashInfer JIT 缓存目录与 CPU 核集 | **`expandable_segments:True` 与静态 KV + CUDA Graph 固定内存池冲突（`memory-cap`） / 多卡共享 JIT 缓存文件锁争抢（`os-sched`）** | 静态 KV + `FULL_DECODE_ONLY` CUDA Graph 推理必须显式 **`unset`** `expandable_segments`（5090 vLLM 实测开启反慢同卡 `-2.35%` / 8 卡长稳 `-4.09%`）；8 卡纯 DP 按卡划零重叠物理核 + 独立本地 NVMe JIT 缓存。见 [Blackwell 消费卡 vLLM MoE 量化与无损投机](../wiki/inference/gpu-blackwell-vllm-moe-quant-and-spec-decode.md) 与 [Intel x86_64 264-vCPU 档案](../wiki/hardware/cpu-x86-intel-f6m173.md) |
 
 ## 2. 二分排查步骤
 
@@ -79,6 +81,7 @@ sources:
 
 - **只验证绑核配置文件**。运行时可能重设 Worker 亲和性。对照各线程实际核集、迁移次数和首块分布，用单变量复测隔离效果。见[910B1 图文 1P1D](../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md)。
 - **沿用 Ascend 910B 容器模板（`/dev/devmm_svm`）启动 Ascend 950，或在双 4-NPU UB 域误设 `HCCL_NPU_SOCKET_PORT_RANGE=auto`**：950 漏挂灵衢设备节点 `/dev/{ubcore,uburma,ubagg,ummu,hisi_soc_cache_mgmt}` 或缺 `IPC_LOCK/SYS_NICE/SYS_RESOURCE` 权限会直接触发 `507033 (TsdOpen failed)`；双 4-NPU 域（`0–3`/`4–7`）保留 `auto` 端口范围会触发 `EI0006` 建链失败，须移除旧 `/dev/devmm_svm` 补齐灵衢挂载并 `unset HCCL_NPU_SOCKET_PORT_RANGE`；此外 8 卡 BF16 服务关闭 DLO allgather 锁页完整权重会在宿主机尚有数百 GiB 空闲普通 RAM 时触发 `aclrtMallocHostWithCfg` `EL0004` 锁页池 OOM，96 GiB 950 DT 应关闭 DLO 改用普通非锁页 CPU 惰性卸载静态宽投影（详见 [Ascend 950 硬件约束档案](../wiki/hardware/ascend-950.md)）。
+- **将训练环境的 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` 直接带入高并发 CUDA Graph 推理服务，或 8 卡 DP 共享同一 Triton/Inductor/FlashInfer JIT 缓存目录**：5090 vLLM 实测 `expandable_segments:True` 会令 `FULL_DECODE_ONLY` CUDA Graph 8 卡稳态反慢 **`-4.09%`**（`6,780→6,503 tok/s`），推理启动脚本须显式 `unset`；同时 8 卡单卡纯 DP 并发压测须给每卡划定零重叠物理核（如 `11` 物理核/卡 + `OMP_NUM_THREADS=1`）并隔离每卡本地 NVMe JIT 缓存目录（详见 [Blackwell 消费卡 vLLM MoE 量化与无损投机](../wiki/inference/gpu-blackwell-vllm-moe-quant-and-spec-decode.md) 与 [Intel x86_64 264-vCPU 档案](../wiki/hardware/cpu-x86-intel-f6m173.md)）。
 
 ## 4. 常驻多模态模型：Host 与设备内存的二分
 

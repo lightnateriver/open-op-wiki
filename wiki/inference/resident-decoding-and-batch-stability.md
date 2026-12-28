@@ -69,3 +69,4 @@ sources:
 - [RTX 5090 常驻显存及互联](../hardware/nvidia-5090.md)
 - [本地运行时和原生 CPU 准备](../system/os-local-runtime-and-native-preprocessing.md)
 - [扩散链路的容量边界、条件缓存与测量归因](diffusion-capacity-and-measurement.md)（同属常驻多模态显存排空、缓存边界与 OOM 诊断）
+- [Blackwell 消费卡上 vLLM MoE 量化选型、单核融合与零训练双路 N-gram 无损投机](gpu-blackwell-vllm-moe-quant-and-spec-decode.md)（同属 8×RTX 5090 + vLLM 0.32 音频推理、JIT 缓存隔离与 CUDA Graph 边界）

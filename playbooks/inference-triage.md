@@ -30,6 +30,7 @@ sources:
   - cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md
   - cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md
   - cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md
+  - cases/2026-12-28-rtx5090-moe-audio-vllm-quant-and-spec-ablation.md
 ---
 
 # 推理延迟与吞吐排查决策树
@@ -68,6 +69,7 @@ sources:
 | **Ascend 950 DT 实权多模态扩散优化后：开 `HCCL AIV` 暴慢 `+27.9%` / 开 `QuantA2A` 反慢、多时间步任务（`I2VA/Ref2VA`）比预期慢 `+50%`、或 8-bit 成片尾段发灰低饱和** | 核对 ① `HCCL_OP_EXPANSION_MODE` 是否误设 `AIV` 与是否残留 910B 的 `QuantA2A`；② Serving `adaln_cache.max_bytes` 是否仍为默认 `256 MiB`；③ 非 BF16 主干是否漏开末层 AdaLN W8A8 | **AIV 通信与 64-AIV 融合核抢核（`+235.9 ms/step`） / 灵衢 2.0 下 `QuantA2A` 反亏（`+17.6 ms/step`） / 3 时间步调制表（`380–905 MiB`）击穿 256 MiB LRU 反复驱逐 / 末层 BF16 调制 `mean(1+scale)≈0.15–0.19` 致对比度与饱和度衰减** | **L2/L3**：950 DT 锁定 `HCCL_OP_EXPANSION_MODE=AI_CPU` 并关 `QuantA2A`；将 `adaln_cache` 扩至 **`2 GiB`**（实测 E2E `-33% ~ -34%`）；非 BF16 统一开启末层 AdaLN W8A8（`0 ms` 开销恢复尾段 `L_std` 与 `CIELAB C*`）。见 [950 档案](../wiki/hardware/ascend-950.md)、[扩散容量与测量](../wiki/inference/diffusion-capacity-and-measurement.md) 与 [950 DT 实权全栈复盘](../cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md) |
 | **1P1D 首字很快，后续却停顿或增大草稿数反慢** | 同步测 P 首 token、D 首块、首步 qlen=1 和稳态图、逐位置接受率 | 首字直出提前交付，KV 拉取或首步分段图仍在后续路径，末位草稿可能很少命中 | 核对副本 TP 选择，分开请求桶与 token 桶。固定代理比较 TTFT、TPOT 和 E2E，见 [910B1 图文 1P1D](../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md) |
 | **950DT 升级新镜像（如 `nightly-main-a5`）或在 `containerd` 节点部署报 `bridge` 缺失 / `507033` / `BLHNC ValueError` / Decode `EZ1009`，或潮汐洪峰下 `ipourma0` 超时引发单节点请求黑洞** | 核查 ① `nerdctl` 是否漏 `--net=host` 或设备透传；② `VLLM_KV_CACHE_LAYOUT` 是否仍为已废弃 `BLHNC`；③ `ACLGraph` 捕图是否卡在 `aclnnGenericBlockSparseAttention`；④ 路由 `least_tokens` 是否把 `0` 在途的失联节点当成最空节点 | **`containerd` 无 CNI 桥/设备未透传**、**新镜像 KV 布局变更与 CANN/算子 OpDef 版本失配（Eager 正常但 Decode 捕图崩）**、或 **断链节点缺退避掩码形成黑洞** | **L1/L2**：`nerdctl` 必加 `--net=host` + 全量 `/dev/ub*` 透传，公网大镜像 3 次断点重试拉通后推内网仓复用；新镜像迁 `LBNHC`/`LBHNC` 并先跑单卡 Decode `ACLGraph` 冒烟（`EZ1009` 则退回稳态基线镜像）；路由层强制对 `least_tokens` 叠加热链路退避掩码。见 [Ascend 950 档案](../wiki/hardware/ascend-950.md) 与 [2026-12-26 950DT 实证](../cases/2026-12-26-ascend-950dt-910c-ccv21-rust-autotidal-and-anti-blackhole.md) |
+| **RTX 5090（32 GiB）上 vLLM 0.32 跑 MoE 切真 `NVFP4 W4A4` 反慢 `12%–18%`、做静态 FP8 KV Scale 校准精度大崩，或开自适应投机 / `PassConfig` 融合掉分** | 核查 32 GiB 权重膨胀挤掉的 KV tokens、`v_amax` 浅层分布、投机长度 `K` 与 Marlin 归约开关 | **带宽受限 Decode 下 NVFP4 group-16 权重胖 `+0.85 GiB` 挤掉 KV 并发 / 小样本静态 KV Scale 截断离群 Value（`11/14 FAIL`） / 高并发 `K>=3` 算力反超 / `adaptive_verification` 与 `PassConfig` 精度隐患** | **L2/L3**：守 `Marlin MXFP4 W4A8-FP8`（`fp32_reduce=True, bm=64`）+ 默认无截断 `scale=1.0` `FP8 E4M3 KV (bs=64)` + `FULL_DECODE_ONLY` + `unset expandable_segments`；结构化输出用零训练双路 N-gram 固定 `K=2`（`+34%–43%`, `T=0` 无损）+ 单遍 Triton `SiLU+FP8`。见 [Blackwell 消费卡 vLLM MoE 量化与无损投机](../wiki/inference/gpu-blackwell-vllm-moe-quant-and-spec-decode.md) 与 [5090 30B-A3B 音频 MoE 消融](../cases/2026-12-28-rtx5090-moe-audio-vllm-quant-and-spec-ablation.md) |
 
 ## 2. 二分排查步骤
 
@@ -97,6 +99,7 @@ GPU 用 Nsight Systems（`nsys`），昇腾 NPU 用 `msprof` / `torch_npu.profil
 
 - **只用短提示验收候选裁剪**。分别验证 P、D 和草稿路径，覆盖超过候选上限的长提示与多请求并流。冒烟通过后仍有全量 MME 低于门槛的[剪枝反例](../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md)。
 - **把跨框架纯 BF16 扩散视频的逐像素 `SSIM ~0.75` 误判为插件精度退化或 seed 错配，或仅凭随机权重 `57.9 dB` 放行 4-bit 扩散量化**：950 DT 实权三路对拍证实，即使同 `seed=42`、同抽噪配方与完全重合的切镜帧，**未启插件的原生 Serving BF16** 对独立 Diffusers BF16 的 10 组均值 `SSIM` 本身即为 `0.751`（与无损插件 `0.749` 重合，色彩 `C*/Sat/L_std 0.996×–1.001×`），源于跨框架 BF16 1–2 ULP 累加顺序在 1,000 层扩散中的蝴蝶效应；验收 Serving 插件须优先对比**同框架原生 BF16**，且低比特量化必须过真实权重多场景主观 + 4 维色彩影调门禁（随机权重通过的 MXFP4 W4A4 在实权泛化中因偏糊全线回滚至纯 8-bit；详见 [扩散容量与测量](../wiki/inference/diffusion-capacity-and-measurement.md) 与 [950 DT 实权全栈复盘](../cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md)）。
+- **多模态 Prompt 把媒体占位符放在固定指令前却凭重复集 `pc=1` 估产，或把小样本单次精度 PASS 当成稳定放行**：RTX 5090 30B-A3B 音频 MoE 实证，`<|audio_pad|>` 排在 622-token 固定指令前会使生产唯一音频 Prefix Cache 命中率为 **`0%`**（重复集 `pc=1` 制造 `59.5%–67%` 虚高假增益），且输出方差 `6×` 时固定批有 `46.8%` 墙钟耗在尾拖；另在小样本（如 64 条）多维门禁上，高风险改动（如全压音频塔+INT8 Embed `~8/10`、自适应投机 `1/3`）极易单跑蒙混过关，生产候选须过**多轮连测（如 `>=5` 轮全 PASS）**，并在 Profiler 确认主干已达 85–90% 带宽屋顶线时及时止损转向投机/蒸馏（见 [5090 30B-A3B 音频 MoE 消融](../cases/2026-12-28-rtx5090-moe-audio-vllm-quant-and-spec-ablation.md)）。
 
 ## 4. 扩散音视频分支：先判条件、DiT、解码和交付边界
 

@@ -6,19 +6,20 @@ accelerator: gpu
 chip: 5090
 interconnect: [single-card, pcie]
 bottleneck: [compute, memory-cap, launch-bound]
-model_arch: [vlm, dense, diffusion]
+model_arch: [vlm, dense, diffusion, moe, audio]
 hardware: "8x NVIDIA RTX 5090 (32GB GDDR7, sm_120, PCIe)"
-stack: "PyTorch 2.10.0+cu128 / 2.12.0+cu130 + CUDA 12.8 / 13.0 + cuDNN 9.10+ + Triton 3.6–3.7 (5090)"
+stack: "PyTorch 2.10.0+cu128 / 2.12.0+cu130 + CUDA 12.8 / 13.0 + cuDNN 9.10+ + Triton 3.6–3.7 / vLLM 0.32.0 + FlashInfer 0.7.6 (5090)"
 os_env: "Linux x86_64 容器"
 status: verified
-updated: 2026-12-22
-tags: [blackwell, sm_120, 5090, diffusion, bf16, fp16, fp8, mxfp8, nvfp4, vlm, outliers, torch-compile]
+updated: 2026-12-28
+tags: [blackwell, sm_120, 5090, diffusion, moe, audio, bf16, fp16, fp8, mxfp8, mxfp4, nvfp4, fp8-kv, fp8-lm-head, vlm, outliers, torch-compile]
 sources:
   - cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md
   - cases/2026-12-08-rtx5090-vlm-quant-balanced-pipeline-no-gain.md
   - cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md
   - cases/2026-12-08-rtx5090-multi-model-video-qc-trt-pipeline.md
   - cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md
+  - cases/2026-12-28-rtx5090-moe-audio-vllm-quant-and-spec-ablation.md
 ---
 
 # Blackwell 精度路径选择、VLM 量化离群保护与无损 BF16 优化
@@ -35,7 +36,7 @@ sources:
 
 | 平台 / 芯片 | 对应实现或关键开关 | 实证状态 | 典型收益与拐点 | 平台特有坑点 / 无收益边界 |
 | :--- | :--- | :--- | :--- | :--- |
-| NVIDIA RTX 5090 (`5090`, `sm_120`) | 无损 BF16 融合 + `whole_compile`（条件 A `>=0.990` 门禁可用；条件 B 严格 `100% >=0.999` 门禁须关 `whole_compile`）；需要低精度时用 `allow_fp16_accumulation=True` 或 `BlockWise1x32` MXFP8 | `verified` | 单 GEMM：FP16-acc16 `1.36×`，RowWise FP8 `1.93×`，MXFP8 `2.64×`；均衡管线 E2E 仅 `+0.18%` / `+1.88%`；`batch=32` 跨块零填充 2k 单变量最慢节点 `-10.3%` | `BlockWise1x128` 报 `NotImplementedError`（SM90 专属）；`allow_bf16_reduced_precision_reduction` 无加速；默认 FP16 无加速；纯 BF16 `whole_compile=True` 令 2B VLM `cos>=0.999` 达标率跌至 `91.17%`；扩散同精度 GEMM/打包及 attention 原型无稳定整步收益，见下方新增场景分界 |
+| NVIDIA RTX 5090 (`5090`, `sm_120`) | 2B VLM：无损 BF16 融合 + `whole_compile`（条件 A `>=0.990` 门禁可用；条件 B 严格 `100% >=0.999` 门禁须关 `whole_compile`），需低精度时用 `allow_fp16_accumulation=True` 或 `BlockWise1x32` MXFP8；30B-A3B 音频 MoE（vLLM 0.32）：`Marlin MXFP4 W4A8-FP8` + `fp8_per_channel` Linear/LMHead + 默认 `scale=1.0` `FP8 E4M3 KV` + 保 `audio_tower/embed/*mlp.gate` BF16 | `verified` | 单 GEMM：FP16-acc16 `1.36×`，RowWise FP8 `1.93×`，MXFP8 `2.64×`；均衡管线 E2E 仅 `+0.18%` / `+1.88%`；`batch=32` 跨块零填充 2k 单变量最慢节点 `-10.3%`；30B-A3B MoE 在线 `FP8 per-channel LMHead` 单算子 `1.78×` / 省 `297 MiB` / cuBLAS BF16 降 `22.1×`（`14/14 PASS`） | `BlockWise1x128` 报 `NotImplementedError`（SM90 专属）；`allow_bf16_reduced_precision_reduction` 与默认 FP16 无加速；纯 BF16 `whole_compile=True` 令 2B VLM `cos>=0.999` 达标率跌至 `91.17%`；30B-A3B MoE 真 `NVFP4 W4A4` 反慢 `-12% ~ -18%`、48 层小样本离线静态 FP8 KV Scale 校准 `11/14 FAIL`、`fp8_per_tensor` 与 `NVFP4/TurboQuant/fp8_e5m2` KV 精度全 FAIL；扩散同精度原型无稳定整步收益，见下方场景分界 |
 | NVIDIA H100 (`h100`, `sm_90`) | `BlockWise1x128` / `RowWise` FP8；FP16/BF16 Tensor Core 同速 | `hypothesis` | SM90 原生支持 `BlockWise1x128` FP8 | 不支持 Blackwell 原生 `BlockWise1x32` MXFP8（`E8M0`）硬件指令 |
 | Ascend NPU (`910b / 910c / 950`) | CANN 权重/激活量化（W8A8 / W4A8 等） | `hypothesis` | 算子路径与精度枚举完全不同 | 禁止迁移 CUDA/Triton MXFP8 结论 |
 
@@ -51,6 +52,9 @@ sources:
    - **TorchInductor 融合优先于不透明 `custom_op`**：纯 PyTorch 动态 RowWise FP8 可被 Inductor 自动融合进前序 RMSNorm/GELU/SiLU，实测比不透明 `custom_op` 快 **`~20%`** 且无额外显存开销。
 3. **多进程共卡 `per_process_memory_fraction` 防 Allocator 重试风暴（`Profiler实证`）**：
    - 在多进程共享 32 GB 显存时，若单进程 `torch.cuda.set_per_process_memory_fraction` 过紧（如 `0.195`），即便整卡 `gpu_free > 21 GiB`，也会触发 `CUDACachingAllocator` 频繁 `retries`（单 batch `5–26 s` 尖刺，占 ViT 总耗时 `71.4%`）；调至 `0.225–0.235` 后 retries 归零、ViT 耗时直降 **`-61.8%`**。
+4. **5090 / 30B-A3B 多模态纯音频 MoE 量化护栏与大词表 `FP8 LMHead`（vLLM 0.32 · `单变量` + `Profiler实证`）**：
+   - **敏感前端三件套 BF16 护栏**：将 `audio_tower`、`embed_tokens` 与 `*mlp.gate` 锁定 BF16（Backbone `QKV/O` 用 `fp8_per_channel` 省 `0.85 GiB` 消峰值 OOM），官方 64 条多维精度门禁达 **`14/14 = 100% PASS`**；若把整座 `audio_tower` 转 FP8 且 `embed_tokens` 转 INT8，通过率跌至 `~8/10`（偶发声学边界擦边）。仅压音频编码器 FFN、保留 BF16 Audio Attn + Embed（`C=288`）单变量 `ALL +1.43%` 且 `2/2 PASS`，暂标候选待补多轮复验。
+   - **大词表输出头在线 `FP8 per-channel` 量化**：对 152k 词表 `lm_head` 做在线 `FP8 per-channel`，微基准提速 **`1.78×`**、净省 **`297 MiB`（+6k KV）**、2 代 Profile 中 cuBLAS BF16 GEMM 占比由 `4.42% → 0.20%`（降 `22.1×`），余弦 `0.9993` 且 14/14 精度全过（不同模型与任务对输出头量化敏感度差异显著，迁移前必过精度门禁）。
 
 ## 何时别用与无收益场景（When NOT to use / No-Gain）
 
@@ -64,6 +68,10 @@ sources:
 - **朴素 PTQ `NVFP4` 量化 2B VLM**：推理提速 `1.61×`，但受 `18,432` 级激活离群值冲击，全量余弦暴跌至 **`0.8895–0.9019`**，彻底不可用。
 - **在 `sm_120` 上调用 PyTorch 2.10 `BlockWise1x128` FP8**：直接抛出 `NotImplementedError`（SM90 专属）。
 - **FP16 累加与纯 FP16 TRT 极端帧溢出风险**：开启 `allow_fp16_accumulation=True` 前必须全量抽检真实数据的残差激活峰值（本例 2B VLM 实测峰值 `14,912`，距 FP16 上限 `65,504` 仍有 `4.4×` 余量故 `0` 溢出）；在视觉 ViT（如 V-JEPA2）编译纯 FP16 TensorRT 引擎时，实测全黑（全 `0`）或过曝（`255`）帧会直接引发浅层 `NaN/Inf` 溢出，必须将敏感浅层（如 Block 0/1）锁为 BF16 护栏（详见 [多模型 TRT 显存与选择性 CUDA Graph](gpu-tensorrt-multi-model-vram-and-cuda-graph.md)）。
+- **5090 30B-A3B 音频 MoE 量化与静态 KV Scale 校准回滚（`单变量` 实证）**：
+  - **48 层小样本离线静态 FP8 KV Scale 校准**：官方精度 **`11/14 FAIL`**（词袋 F1 普跌 `-3.2 ~ -4.3 pp`）且零速度增益。根因：模型前 12 层正常 Value 激活峰值极低（`v_amax = 0.096–0.49`），小样本静态 `amax` 算出极小 scale（如 `0.000225`），在长音频未见离群激活处剧烈截断；保持默认无截断 `scale=1.0` 的 `FP8 E4M3 KV` 显著更稳。
+  - **真 `NVFP4 W4A4`（`CUTLASS` / `Humming`）**：在 32 GiB 卡带宽受限 Decode 下因 group-16 scale 比 MXFP4 group-32 翻倍致权重反胖 `+0.85 GiB`、挤掉 `40k–60k` KV tokens，吞吐反慢 **`12%–18%`**（投机档 `F2 -17.3% / ST -18.1%`）。
+  - **Linear `fp8_per_tensor` 与 `NVFP4 / TurboQuant / fp8_e5m2` KV**：通道动态范围差异与长音频跨段注意力精度敏感，全部触发精度 FAIL。关联实证：[RTX 5090 30B-A3B 音频 MoE 消融](../../cases/2026-12-28-rtx5090-moe-audio-vllm-quant-and-spec-ablation.md)。
 
 ### 5090 扩散模型的同精度候选：与 2B VLM 管线分开
 - **场景分界**：上文 5090 2B VLM 均衡管线保持各自结论；多模态扩散场景为 8×5090、PyTorch 2.12 / CUDA 13、SP8 五图推理。主 GEMM 实际 `fast_accum=False` 且 A/B 各有独立 FP32 scale，不能拿硬编码 `fast_accum=True` 或合并 scale 的库封装冒充等配置。
@@ -83,6 +91,6 @@ sources:
 ## 实证案例与关联条目
 - 关联硬件卡：[NVIDIA RTX 5090 硬件约束档案](../hardware/nvidia-5090.md)
 - L0 排查树：[推理延迟与吞吐排查决策树](../../playbooks/inference-triage.md)
-- 关联技术页：[扩散容量与测量](diffusion-capacity-and-measurement.md) · [扩散 packed 通信与分片输出](diffusion-packed-communication-and-sharded-output.md)
-- 实证案例：[8×8 RTX 5090 全非 4K 离线视频质检重编码与 2B VLM 零损消融](../../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md) · [8×RTX 5090 视频转码与 2B 级 VLM 向量化管线多步消融复盘](../../cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md) · [多模态扩散推理的并行、显存、通信与流式解码多步复盘](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)
+- 关联技术页：[Blackwell 消费卡 vLLM MoE 量化与无损投机](gpu-blackwell-vllm-moe-quant-and-spec-decode.md) · [扩散容量与测量](diffusion-capacity-and-measurement.md) · [扩散 packed 通信与分片输出](diffusion-packed-communication-and-sharded-output.md)
+- 实证案例：[RTX 5090 上 30B-A3B 多模态纯音频 MoE 推理全链路消融](../../cases/2026-12-28-rtx5090-moe-audio-vllm-quant-and-spec-ablation.md) · [8×8 RTX 5090 全非 4K 离线视频质检重编码与 2B VLM 零损消融](../../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md) · [8×RTX 5090 视频转码与 2B 级 VLM 向量化管线多步消融复盘](../../cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md) · [多模态扩散推理的并行、显存、通信与流式解码多步复盘](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)
 - 无收益反例：[8×RTX 5090 均衡多阶段管线中 VLM 8-bit/FP16 量化无显著端到端收益复盘](../../cases/2026-12-08-rtx5090-vlm-quant-balanced-pipeline-no-gain.md)
