@@ -12,7 +12,7 @@ stack: "vLLM 0.36.0 / vLLM-Ascend (v0.36.0) / NixlConnector / MooncakeConnectorV
 os_env: "Linux x86_64 & aarch64"
 status: verified
 updated: 2026-12-29
-tags: [pd-disaggregation, kv-both, full-decode-only, mtp, hbm-bandwidth, chunked-prefill, engram, vit-cudagraph, static-kernel, aicpu-fallback, gdn-prefill-checkpoint, pure-p, tidal-inverted-u, cold-rebind-prefill, cross-hardware]
+tags: [pd-disaggregation, kv-both, full-decode-only, mtp, hbm-bandwidth, chunked-prefill, engram, vit-cudagraph, static-kernel, aicpu-fallback, gdn-prefill-checkpoint, pure-p, tidal-inverted-u, cold-rebind-prefill, swing-count, min-d-starvation, sort-free-partition, cross-hardware]
 sources:
   - cases/2026-12-28-tri-hardware-mtp-bandwidth-kvboth-and-engram-laws.md
   - cases/2026-12-27-qwen4-35b-a3b-tri-hardware-pd-scaling-and-anti-obsolescence.md
@@ -21,13 +21,13 @@ sources:
 # PD 分离弹性重绑、MTP×HBM 带宽拐点、分块预算与视觉入图跨硬件物理定律
 
 ## 一句话结论
-> 跨 NVIDIA H800（`3.35 TB/s`）、Atlas A5（`2.40 TB/s`）与 Atlas A3（`1.60 TB/s`, 64GB）三代硬件同口径实证确立十条可复用系统律：**① 凡可能重绑为 Decode 的 `kv_both` 摆动卡必统一 `FULL_DECODE_ONLY`（禁 `--enforce-eager`）**；**② 反应式外置扩缩必致高频抖振，原生潮汐阈值服从狭窄倒 U 律（A5 `D_REQS`: `24 < 36 >> 48`），且 8 卡总算力边界下挪卡无法突破 Prefill 天花板**；**③ `MTP × HBM 带宽` 跨硬件拐点与昇腾双代统一 `MTP=1` 黄金甜点**；**④ `PREFILL_MBT=8192` 跨硬件锁死防分块头阻，且 64GB A3 必开 `ENGRAM_CPU_OFFLOAD=true`**；**⑤ 3 桶 ViT ACLGraph（`[1024,4096,8192]`）+ 纯 Prefill 解耦在 `MTP=1` 下具强正收益**（去 ViT 图 `-2.65`）；**⑥ 跨代核函数反转须由 `HardwareProfile` 分代管控**（`#26755` A5 `-31.9%` vs A3 `-0.55`），叠加 `#28881` 免重编译降抖与设备 Event 自标定 `16/16` 零误回退；**⑦ 严查隐蔽 AI_CPU 回退并拒绝静态盲改**（`qsa_meta` Triton + `torch.where` 替 `masked_fill_` 令 AI_CPU 归零、多模态 `+3.44`，同时实证 `ple.py` `repeat_interleave` 反慢 `6.7×`）；**⑧ `gdn_internal_prefill_checkpoints` 须按角色解耦为 `pure_p`（仅纯 Prefill 卡开启、禁止 `kv_both` 开启）**，消除 `>640 tok` 双次 40 层 Eager Prefill（2K TTFT `-43.1%`）同时避开 `kv_both` 多模态 TPOT 抖动（`69.06 C med` vs `67.74 C low`）；**⑨ `kv_both` 弹性卡在放流前须完成长 Prefill + 多模态预热**，避免初始在 D 池的弹性卡首次 `D→P` 冷切引发单轮崖跌；**⑩ `vllm-ascend#28749` `static_kernel` 在 `W4A8 + MTP=2 + GDN` 触发 AI Core `ERR00100/507015` 崩溃，禁直接合入**。
+> 跨 NVIDIA H800（`3.35 TB/s`）、Atlas A5（`2.40 TB/s`）与 Atlas A3（`1.60 TB/s`, 64GB）三代硬件同口径实证确立十一条可复用系统律：**① 凡可能重绑为 Decode 的 `kv_both` 摆动卡必统一 `FULL_DECODE_ONLY`（禁 `--enforce-eager`）**；**② 反应式外置扩缩必致高频抖振，原生潮汐阈值服从狭窄倒 U 律（A5 `D_REQS`: `24 < 36 >> 48`），且 8 卡总算力边界下挪卡无法突破 Prefill 天花板**；**③ `MTP × HBM 带宽` 跨硬件拐点与昇腾双代统一 `MTP=1` 黄金甜点**；**④ `PREFILL_MBT=8192` 跨硬件锁死防分块头阻，且 64GB A3 必开 `ENGRAM_CPU_OFFLOAD=true`**；**⑤ 3 桶 ViT ACLGraph（`[1024,4096,8192]`）+ 纯 Prefill 解耦在 `MTP=1` 下具强正收益**（去 ViT 图 `-2.65`）；**⑥ 跨代核函数反转须由 `HardwareProfile` 分代管控**（`#26755` A5 `-31.9%` vs A3 `-0.55`），叠加 `#28881` 免重编译降抖与设备 Event 自标定 `16/16` 零误回退；**⑦ 严查隐蔽 AI_CPU 回退并拒绝静态盲改**（`qsa_meta` Triton + `torch.where` 替 `masked_fill_` 在 A3/A5 跨代普适净胜，同时实证 `ple.py` `repeat_interleave` 反慢 `6.7×`）；**⑧ `gdn_internal_prefill_checkpoints` 须同时遵守 `pure_p` 角色解耦与单卡并发密度拐点律**（A5 1-Die `-43.4%` / A3 `6 req/die` `+1.14`，但 A5 `14 req/die` 因 2-pass+`torch.cat` 反噬峰值吞吐 `-19%`）；**⑨ 弹性 `SWING_COUNT` 极简律、`MIN_D` 防饿死律与 `kv_both` 放流前预热**（A3 缩 `SWING=6→3→2` 单调 `+0.81` 升 10 纯 P 卡；A5 放缓 `ft=4/4→6/8` 减半重绑却暴露 `MIN_D=2` 掉入 `6P+2D` 饿死混合负载 `-10` 分）；**⑩ `gdn_attn_builder` 免排序分区（`vllm-ascend#29137`）跨代正收益，但 `short_conv_attn` 不可盲用设备侧 `3× nonzero` 移回 CUDA（引入 3× D2H 同步）**；**⑪ `vllm-ascend#28749` `static_kernel` 在 `W4A8 + MTP=2 + GDN` 触发 AI Core `ERR00100/507015` 崩溃，禁直接合入**。
 
 ## 适用前提（When to use）
 - **主导瓶颈**：PD 分离弹性集群中重绑后尾延迟突增、长短混跑队头阻塞、潮汐相变 TTFT 激增、多模态 `25 ms` TPOT 红线违约或 64GB 显存受限导致 KV 抢占驱逐。
 - **适用架构**：混合 GDN/稀疏 Attention MoE VLM（如 35B-A3B 类多模态模型）在多卡 PD 分离（`NixlConnector` / `MooncakeConnectorV2` / `MemFabric`）与前缀亲和路由（`SR-BRing` + `Auto-SJF`）下的集群部署与调优。
 
-## 十大跨硬件物理定律与关键配置
+## 十一条跨硬件物理定律与关键配置
 
 ### 1. `kv_both` 摆动卡 `FULL_DECODE_ONLY` 铁律（引擎编译配置不对称根因）
 - **机理**：PD 弹性重绑（`kv_role=kv_both`）仅动态切换路由角色，**不改变引擎启动时固化的编译图模式**。若初始 P 卡以 `--enforce-eager` 启动而 D 卡用 `FULL_DECODE_ONLY`，一旦 P 卡被重绑入 D 池，即以纯 Eager 模式执行 Decode，拖垮整池 TPOT P95（H800 实测从 `~5–6 ms` 恶化 `~6×` 至 `~35 ms`，综合分跌 `-4.76` 分；全 8 卡统一 `FULL_DECODE_ONLY` 后历经 `29` 次重绑 TPOT 全程稳守 `5–6 ms`）。
@@ -60,21 +60,28 @@ sources:
 - **机理**：在昇腾 NPU 上，缺失定制 Triton 元数据路径（如 `qsa_indexer.py:510` 漏带 `qsa_meta.py`）或对 `int64` 索引/掩码张量调用 `masked_fill_` 会静默回退到 `AI_CPU`（实测 `aclnnSearchSorted 85.5 us`、`aclnnInplaceMaskedFillScalar_MaskedFillAiCpu 79.6 us`），打断 AI Core 流水线并放大多模态/长文尾抖。
 - **实证解法**：接入 `qsa_meta.py`（7/7 边缘用例 `torch.equal`，`13.01×` 提速 `1496→115 us`）并将 `lightning_indexer.py:178` / `qsa.py:1439,2258` 的 `masked_fill_` 改为 `torch.where`（`-60%` wall，`int64` `53.6 us AI_CPU → 2.5 us AI_VECTOR_CORE`），1-Die Re-Profile 实现两类 AI_CPU 算子 **0 calls**；16-Die 集群（`S53A`）综合跃至 **`68.17 C (medium, max_sp=18.0%)`**，`adv_multimodal` 跃升至 `86.72 A (+3.44, sp 34.8%→5.3%)`。
 
-### 8. `gdn_internal_prefill_checkpoints` 物理机理与 `pure_p` 角色解耦法则
-- **机理**：混合 GDN 架构在关闭内部 Prefill Checkpoint 时，调度器会在 `640` 块边界将所有 **`>640 tok`** 请求拆成 **2 次完整 40 层 Eager Prefill**（如 `2158 = 1920 + 238`），白付第 2 次 `~200 ms` 整网派发税；上游 `gdn_checkpoint.py` 另误将解耦 ViT CG（`cudagraph_mode=NONE`）与 `kv_both`（`FULL_DECODE_ONLY`）拦截。解锁后 1-Die 实测 `2,176 tok` TTFT 暴降 **`-43.1%`**（`467.1 → 265.6 ms`）、`8,536 tok` `-19.3%`、`17,090 tok` `-11.9%`。
-- **`pure_p` 解耦铁律**：该开关**只能开在永不转岗的纯 Prefill 卡（如 `p0..p5`），严禁开在 `kv_both` 弹性摆动卡（`b0..b5`）**。16-Die 同配对照证实在全 12 张 P+`kv_both` 上开启（`S53B/S53C` 6r `67.74 C`）虽使潮汐飙涨 `+5.7~8.8`，却在 `kv_both` 上引发多模态 `TPOT95 19.1→23.4 ms` 抖动（`sp=35–55%`）；收窄为 **`pure_p`** 后，`S54A/S54B` 连续刷新全系纪录（`68.82 / 69.31 C med`，6r **`69.06 C med`**，8s `66.51 C`，`max_sp=16.4%`），稳吃潮汐/混跑/热点收益同时彻底锁死多模态抖动。
+### 8. `gdn_internal_prefill_checkpoints` 的 `pure_p` 解耦与单卡并发密度拐点律
+- **机理与 A5 `chunk32` 数值修补**：混合 GDN 架构关闭内部 Prefill Checkpoint 时，调度器会在 `640` 块边界将 `>640 tok` 请求拆成 **2 次完整 40 层 Eager Prefill**；解锁 `gdn_checkpoint.py`（含通过 `HardwareCapability.FLA_GDN_PREFILL` 放行 A5 并修复 `gdn.py` `chunk32` 路径下误置 `output_raw_beta=False` 引发的双重 sigmoid 静默数值 Bug）后，单卡冷 Prefill 显著提速——A3 1-Die `2.2K` `-43.1%`（`467.1→265.6 ms`），A5 1-Die `2.8K` **`-43.4%`**（`281.5→159.2 ms`）、`11K` `-28.6%`、`22K` `-22.2%`。
+- **`pure_p` 角色解耦与单卡并发密度拐点铁律**：
+  1. **角色解耦**：该开关只能开在永不转岗的纯 Prefill 卡，严禁开在 `kv_both` 摆动卡（A3 全 12P+B 开 `S53B/C 67.74 C` 引发多模态 `TPOT95 19.1→23.4 ms` 抖动，收窄为 `pure_p` 后 `S54A/B` 达 `69.06 C med`）；
+  2. **并发密度拐点**：在 **中低并发（A5 1-Die `-43.4%` / A3 `6 req/die` `pure_p` `+1.14`）** 下靠消除第 2 次 40 层整网派发强赢；但在 **高并发（A5 `14 req/die`, `S41 74.73 B`, `-1.84` vs `S36` / `-1.40` vs `S42`）** 下，因 AscendC/FLA 核尚未实现单遍原位输出 checkpoint state，`_run_fla_prefill` 触发 2-pass + 多 span `torch.cat` 额外派发，导致纯 P 卡峰值 prompt 吞吐从 **`36,015 → 29,167 tok/s (-19.0%)`**。**铁律**：高并发场景默认关闭 `gdn_ckpt`（仅保留跨代普适净胜的纯 AI Core `qsa_meta + torch.where` 基座，`S42` 刷出 A5 `v0.36` 7s/8s `Tput 73.24/72.56` & `Eff 67.88/66.69` 双新高），待单遍原位 checkpoint 核落地后再重开评估。
 
-### 9. 弹性潮汐参数倒 U 律（`D_REQS=36`）与 `kv_both` 首次 `D→P` 冷切 Prefill 崖跌机理
-- **潮汐阈值倒 U 律**：原生弹性路由的 `D→P` 借卡 / `P→D` 增援阈值（如 `AUTO_REBIND_D_REQS`）存在狭窄倒 U 峰顶——过低（`d=24`, `S34 75.95 B`）过早切回 `D` 造成 `tidal sp=52.9%`；过高（`d=48`, `S37 70.81 B, -5.76`）在 `c=112` 卡死 `2D` 增援且抬高空闲阈值导致 `tidal` 腰斩至 `33.60 (-16.97)`；折中峰值 **`d=36`**（`S36 76.57 B / SLA 80.32 / tidal sp=1.1%`，6r `S35+S36 75.97 B`）全线封顶。
-- **`kv_both` 首次 `D→P` 冷切 Prefill 崖跌与预热解药**：同配三拓扑（`pd_4p4d [S36]` vs `pd_5p3d [S39]` vs `pd_6p2d [S40]` + `MIN_P=5 [S38]`）100% 实锤：初始留在 Decode 池的 `kv_both` 卡在正式流量中**首次触发 `D→P` 切入 Prefill 池执行长文/多模态请求**时，会因冷态编译/首触开销导致单轮 `hotspot`/`code_agent` 崖跌；全 3 弹性卡起始即在 P 池热身（`S40 pd_6p2d`）彻底治愈重 Prefill 崖跌（`hotspot 56.65` 新高且 `sp 34.9%→4.5%`、`code_agent 60.39` 新高、`mm 91.45 sp=3.3%`），但初始 `2D` 在纯解码首轮需连切两卡（`batch_decode sp 31.3%`）。**零折中设计律**：维持最优初始拓扑（如 `pd_4p4d`），并在集群 READY 后、正式放流前向每张 `kv_both` 弹性卡直发长文本 + 多模态 Prefill 预热请求并重置 APC。
+### 9. 弹性 `SWING_COUNT` 极简律、`MIN_D` 防饿死律、潮汐倒 U 律与 `kv_both` 预热解药
+- **潮汐阈值倒 U 律与 `kv_both` 首次 `D→P` 冷切预热**：A5 实证 `AUTO_REBIND_D_REQS` 存在狭窄倒 U 峰顶（`d=24 [75.95] < d=36 [S36 76.57 / 6r 75.97, tidal sp=1.1%] >> d=48 [70.81, -5.76]`）；且初始留在 D 池的 `kv_both` 卡首次 `D→P` 冷切执行长 Prefill/ViT 会引发 `r=1` 崖跌（`S38–S40` 实锤，放流前预热长文本+多模态 Prefill 并清 APC 为零折中解药）。
+- **弹性 `SWING_COUNT` 极简律（A3 实证）**：连续多轮实测证实 16-Die 集群并发 `kv_both` Rebind 峰值仅 **2 卡**；单变量收紧 `SWING_COUNT=6 → 3 → 2`（将多余摆动卡释放为 `6 → 9 → 10` 张纯 P 卡，同时为每张卡赢回 `pure_p gdn_ckpt` + `PureMtpOpt` + `+1.53 GiB` KV 池）呈严格单调强正收益：`S55B+S56A (6r 68.72)` → `S56B (68.89)` → `S57A (69.36 med)` / **`S57B (69.69 C, 8s 首破 67.13 C)`**，6 轮总冠 **`S57A+S57B 69.53 C (+0.81)`**，`high_tidal_phase_shift` 单调暴涨 `48.70 → 52.44 → 55.38 C`（`+6.68` 分、`eff_goodput +22.3%`），且全 48 轮 `TPOT95 <= 24.69 ms` 零 Decode 副作用。
+- **迟滞双刃剑与 `MIN_D` 防饿死律（A5 实证）**：在 A5 上将 `FastTidal` 迟滞从 `ft=4/4` 放缓至 `ft=6/8`（`S46`）使 `RSI_TIDAL` 重绑减半（`16 → 8`），消除排空停机气泡（`tidal +6.68`、功耗回升至 `6020 W`）并连破 3 项稳态新高（`short_chat 91.73 S` / `batch_decode 89.95 A` / `adv_multimodal 93.32 S`），但同步暴露深层拓扑硬伤——**`MIN_D=2`（`SWING=3`）允许系统掉入极端 `6P+2D` 态**，切回混合负载时滞留 2D 过久导致 `high_mixed_interference` 从 `85.92 A` 骤降至 `75.92 B`（`-10.0` 分）。**跨代统一设计律**：将 `SWING_COUNT` 收敛至真实并发重绑峰值，同时强制提高 `MIN_D` 保底（如 A5 8 卡设 `MIN_D=3`，锁定 `4P+4D ↔ 5P+3D` 杜绝 `6P+2D` 饿死 Decode）。
+
+### 10. `gdn_attn_builder` 免排序分区跨代正收益与 `short_conv_attn` CUDA 移植陷阱
+- **机理与跨代实证（`vllm-ascend#29137`）**：在 GDN Attention 元数据构建中，用两次线性布尔掩码分区替代 `torch.argsort(..., stable=True)`，消除 NPU 上 `aclnnSort` AI_CPU 同步。在 **Atlas A3**（`S55B 68.93 C med`, `+0.17` vs `S55A`, `batch_decode 80.89 A` / `code_agent 48.18`）与 **Atlas A5**（`S43 73.36 B` 同窗背靠背胜 `S44` **`+0.62` (7s) / `+1.06` (8s)**，6/8 子集净胜，`short_chat 91.71 S 100%`）均实证跨代净正收益且零回归。
+- **剩余 `aclnnSort` 定位与跨平台排雷**：1-Die `torch_npu.profiler(with_stack=True)` 捕获全流程仅存 1 次 `Sort (156.8 us, 0.031%)` 源自 `vllm/v1/attention/backends/short_conv_attn.py:L415`；**跨平台红线**：若在 `short_conv_attn` 路径上改用设备侧 `3× nonzero()` 替代 `argsort`，在 NVIDIA CUDA 上因 `nonzero` 动态输出形状会触发 **3 次隐蔽 D2H 同步**，反增主机停顿，严禁将该类设备侧 `nonzero` 写法盲搬至上游 `vllm` 通用 CUDA 路径。
 
 ## 多硬件与平台适配矩阵（Hardware Matrix）
 
 | 平台 / 芯片 | `kv_both` 编图 | `MTP` 最优档位 | `PREFILL_MBT` | `ENGRAM_CPU_OFFLOAD` | 3 桶 ViT CG + 解耦 & 跨代核策略 | 实证状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | NVIDIA H800 (`h100`, `141GB`, `3.35 TB/s`) | 全摆动卡 `FULL_DECODE_ONLY` | `c=96/tidal` 选 **`MTP=0`**（`conf=high` 封板 `79.90 B`）；纯峰值 `c=64` `MTP=2`（`83.38 A`） | **`8192`**（`16384/32768` 反降） | `false`（141GB 宽裕） | N/A（CUDA 路径） | `verified` |
-| Atlas A5 (`950`, `96GB`, `2.40 TB/s`) | 全摆动卡 `FULL_DECODE_ONLY` + 放流前 `kv_both` 长/多模态 Prefill 预热 | **`MTP=1 [76.57/6r 75.97] > MTP=0 [75.32, SLA 80.52] > MTP=2 [75.07]`** | **`8192`** | 按显存余量评估 | **`MTP=1` 必配 3 桶 ViT CG（去图 `-2.65`）**；`D_REQS=36` 倒 U 峰值；`#26755 vfirst=False` 开启（`-31.9%`） | `verified` |
-| Atlas A3 (`910c`, `64GB×16 Die`, `1.60 TB/s`) | 全摆动卡 `FULL_DECODE_ONLY` | **`MTP=1 [69.31/6r 69.06 med] > MTP=2 [66.99] > MTP=0 [57.66]`**（配合 P 侧 `PureMtpOpt`） | **`8192`**（`16384` `mixed -27.2pp`） | 必锁 **`true`**（`false` `-1.59` 分） | 3 桶 ViT CG + `#28881` + `qsa_meta`/`torch.where` 消 AI_CPU + **`gdn_ckpt=pure_p`（仅纯 P 卡开）** + 设备 Event 自标定 `16/16`；**`#26755` 按 `HardwareProfile` 关闭** | `verified` |
+| Atlas A5 (`950`, `96GB`, `2.40 TB/s`) | 全摆动卡 `FULL_DECODE_ONLY` + 放流前 `kv_both` 预热 + `MIN_D>=3` | **`MTP=1 [76.57/6r 75.97] > MTP=0 [75.32, SLA 80.52] > MTP=2 [75.07]`** | **`8192`** | 按显存余量评估 | **`MTP=1` 必配 3 桶 ViT CG（`-2.65`）**；`D_REQS=36`；纯 AI Core (`S42` Tput/Eff 新高) + `#29137` 免排序 (`+0.62/+1.06`)；高并发 `14/die` 关 `gdn_ckpt`（`-19%` 峰值） | `verified` |
+| Atlas A3 (`910c`, `64GB×16 Die`, `1.60 TB/s`) | 全摆动卡 `FULL_DECODE_ONLY` + `SWING=2`（`10纯P+2B+4D`） | **`MTP=1 [69.69/6r 69.53] > MTP=2 [66.99] > MTP=0 [57.66]`**（配合 P 侧 `PureMtpOpt`） | **`8192`**（`16384` `mixed -27.2pp`） | 必锁 **`true`**（`false` `-1.59` 分） | 3 桶 ViT CG + `#28881` + `qsa_meta`/`torch.where` + `#29137` 免排序 + **`gdn_ckpt=pure_p`（10 纯 P 卡）** + 设备 Event 自标定 `16/16`；**`#26755` 按 `HardwareProfile` 关闭** | `verified` |
 
 ## 何时别用与无收益场景（When NOT to use / No-Gain）
 - **严禁在 `W4A8 + MTP=2 + GDN` 上直接开启 `vllm-ascend#28749`（`torch.compile + npugraph_ex + static_kernel`）**：Atlas A3 `v0.36.0` 1-Die 实测开启 `enable_static_kernel=true` 后虽启动通过，但首条真实 128-token 请求立即触发 **AI Core 致命崩溃 `ERR00100 / EZ9903 (507015)`**，精确指向 `static_kernel_ChunkGatedDeltaRuleFwdPrepare`（上游原 PR 仅覆盖 `BF16 + MTP=0`，未覆盖 `W4A8 + MTP=2 + GDN`）；关闭 `static_kernel` 仅开 `enable_npugraph_ex=true` 虽 0 错跑通，但单流 Decode TPOT 反慢 **`+9.2%`**（`14.48` vs `13.27 ms/tok`），且上游 `RFC #21081` 计划弃用 `torch.compile` 并跳过含 Triton 图缓存。
@@ -83,8 +90,9 @@ sources:
 - **严禁把单代架构核函数收益跨代硬推（如 `#26755 state_v_first=False`）**：A5 (`arch35`) `-31.9%` 但在 A3 (`arch22`) 长 Prefill 净亏 `-0.55` 分，必须走 `HardwareProfile` 分代管控；同时严禁以 CPU 墙钟替代设备 Event 做多进程启动自标定（易触发冷启竞争误回退）。
 - **严禁未落盘有效环境指纹即做多变量消融**：A3 早期 `S49D` 因漏传 6 项基座环境变量曾误判 `MTP=1` 为 `-3.38` 负例，经固化预设 + 有效环境指纹复验后证实公平 `MTP=1` 实际净胜 `MTP=2` `+0.70` 分。
 - **严禁凭静态代码猜测直接替换“疑似 AI_CPU 算子”而不跑 Profiler 与微基准**：Atlas A3 `v0.36.0` 上 `ple.py:164` 实为未挂载死路径，且实机微基准证伪 `repeat_interleave` 替代（**反慢 `6.7×`**：`373.4 us` vs `56.1 us`）；真正热路径 AI_CPU 回退必须由 `torch_npu.profiler` 调用栈精确定位。
-- **严禁在 `kv_both` 弹性摆动卡上盲开 `gdn_internal_prefill_checkpoints`**：全 12 张 P+`kv_both` 开启会引入多模态 `TPOT95 19.1→23.4 ms` 抖动（`sp=35–55%`，6r 跌至 `67.74 C`）；必须按角色解耦为 `pure_p`（仅纯 P 卡开启，6r `69.06 C med`）。
-- **严禁把 `AUTO_REBIND_D_REQS` 盲目拉大（如 `36→48`）或在未预热 `kv_both` 长/多模态 Prefill 时直接以 `pd_4p4d` 冷放流**：`d=48` 卡死 `2D` 增援令潮汐腰斩（`-16.97` 分）；未预热的 `kv_both` 首次 `D→P` 冷切会制造 `r=1` 热点/代码崖跌。
+- **严禁在 `kv_both` 弹性摆动卡或高并发（`>=14 req/die`）无单遍原位核的卡上盲开 `gdn_internal_prefill_checkpoints`**：A3 全 12P+B 开启引入多模态 `TPOT95 19.1→23.4 ms` 抖动（`sp=35–55%`），A5 `14 req/die`（`S41`）因 2-pass + 多 span `torch.cat` 反噬纯 P 峰值吞吐 `-19%`（`-1.84` 分）；仅在中低并发纯 P 卡（如 A3 `6 req/die` `pure_p`）开启。
+- **严禁把 `AUTO_REBIND_D_REQS` 盲目拉大（`36→48`）、过度保留多余 `SWING_COUNT`，或放任 `MIN_D=2` 掉入 `6P+2D` 饿死 Decode**：A3 多余摆动卡挤占纯 P 专属优化（缩 `SWING=6→2` 增 `+0.81`）；A5 `ft=6/8` 下滞留 `6P+2D` 致 `high_mixed` 暴跌 `-10` 分（须锁 `MIN_D=3`）；未预热 `kv_both` 首次 `D→P` 冷切会制造 `r=1` 热点/代码崖跌。
+- **严禁将依赖设备侧 `3× nonzero()` 的免排序改写盲搬至上游 `vllm` 通用 CUDA 路径**：在 `short_conv_attn` 等路径上，CUDA `nonzero` 动态输出形状会引入 3 次隐蔽 D2H 同步。
 - **严禁外置脚本追瞬时 P/D 队列比做弹性重绑**：要么低阻尼抖振反伤且引发 drain 竞态错，要么强阻尼 `0` 重绑徒增复杂度。
 
 ## 验证方式与观测指标（How to verify）

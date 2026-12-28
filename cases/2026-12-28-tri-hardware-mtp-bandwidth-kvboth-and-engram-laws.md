@@ -14,7 +14,7 @@ workload: "35B-A3B Hybrid GDN/QSA MoE VLM · CC-Bench v2.1 (7-scenario online & 
 outcome: partial
 status: verified
 updated: 2026-12-29
-tags: [pd-disaggregation, kv-both, full-decode-only, elastic-flap, mtp, hbm-bandwidth, mbt-8192, engram-offload, vit-3bucket, static-kernel-507015, aicpu-fallback, gdn-prefill-checkpoint, pure-p, tidal-inverted-u, cold-rebind-prefill, h800, ascend-910c, ascend-950]
+tags: [pd-disaggregation, kv-both, full-decode-only, elastic-flap, mtp, hbm-bandwidth, mbt-8192, engram-offload, vit-3bucket, static-kernel-507015, aicpu-fallback, gdn-prefill-checkpoint, pure-p, tidal-inverted-u, cold-rebind-prefill, swing-count, min-d-starvation, sort-free-partition, h800, ascend-910c, ascend-950]
 sources: []
 ---
 
@@ -55,7 +55,11 @@ sources: []
 | **S52B** | `#25863` L3 冒烟 + 单变量 `tpot_donor=0.68`（vs `0.55`）(`conf=medium`) | 67.22 C / 71.09 B | 64.81 C | 90.4% | 89.2% | 46.5% | 87.2% | 45.1% | 0 错通过 `#25863` 冒烟；`tpot_donor=0.68` 较 `0.55` 略降 `-0.47`，锁死 `0.55` 峰顶 |
 | **S53A** | **Wave-6 AI_CPU→AI Core**（`qsa_meta.py` Triton + `torch.where` 替 `masked_fill_`）(`conf=medium`) | **68.17 C / 72.05 B** | **65.67 C** | 91.5% | **97.2%** (`86.72 A`) | 48.1% | 87.6% | 47.6% | **消除两类 AI_CPU 隐蔽回退（0 calls）**：`adv_multimodal +3.44 / sp 34.8%→5.3%`、`max_sp=18.0%` |
 | **S53B / S53C (6r)** | `S53A` + **`gdn_internal_prefill_checkpoints=1`**（全 12 张 P+`kv_both` 开启） | 68.00 / 67.48 C (6r 67.74) | 65.60 / 65.13 C (6r 65.37) | 92.2% | 77.7 / 76.3% (`sp 35–55%`) | 49.3% | 89.1% | **58.1% (`53.00`)** | 潮汐暴涨 `+5.7~8.8`、混跑 TTFT95 `-248~-331ms`，但实锤 `kv_both` 开 `gdn_ckpt` 致多模态 `TPOT95 19.1→23.4ms` 抖动 |
-| **S54A / S54B (6r 冠军)** | **Wave-7 `gdn_internal_prefill_checkpoints=pure_p`（仅纯 P 卡 `p0..p5` 开，`b0..b5` 关）**(`conf=medium`) | **68.82 / 69.31 C (6r 69.06) / 73.24 B** | **66.30 / 66.73 C (6r 66.51)** | **92.2%** | **91.6%** (`sp 9.0%`) | **50.2%** | **90.3%** | **52.2% (`50.06`)** | **`pure_p` 解耦双破纪录（双 `medium`, `max_sp=16.4%`）**：稳拿潮汐/混跑/热点全部正收益且彻底消除 `kv_both` 多模态抖动 |
+| **S54A / S54B (6r)** | **Wave-7 `gdn_internal_prefill_checkpoints=pure_p`（仅纯 P 卡 `p0..p5` 开，`b0..b5` 关）**(`conf=medium`) | **68.82 / 69.31 C (6r 69.06) / 73.24 B** | **66.30 / 66.73 C (6r 66.51)** | **92.2%** | **91.6%** (`sp 9.0%`) | **50.2%** | **90.3%** | **52.2% (`50.06`)** | **`pure_p` 解耦双破纪录（双 `medium`, `max_sp=16.4%`）**：稳拿潮汐/混跑/热点全部正收益且彻底消除 `kv_both` 多模态抖动 |
+| **S55A** | `HardwareProfile` `vfirst=0` 零回归验核（`SWING=6`, `pure_p`） | 68.76 C / 72.68 B | 66.23 C | **95.5%** (`81.85 A`) | 88.5% | 49.1% | **91.1%** (`78.09 B`) | 50.2% | 验证 `HardwareProfile` 跨代开关零回归，创 `short_chat 81.85 A` / `mixed 78.09 B` |
+| **S55B / S56A (6r)** | **`+ gdn_attn_builder` 免排序分区（`vllm-ascend#29137`）**（R1 `68.93 C med` / R2 `68.50 C` / 6r `68.72 C`） | 68.93 / 68.50 C (6r 68.72) | 66.44 / 66.01 C (6r 66.22) | 94.1 / 95.5% | 90.8 / 89.2% | 49.1 / 47.9% | 88.0 / 88.4% | 53.7 / 52.1% | 单变量净增 **`+0.17`**（`S55B` vs `S55A`），创 `batch_decode 80.89 A` / `code_agent 48.18` |
+| **S56B** | 单变量 **`SWING_COUNT=6 → 3`（释放 `9 纯 P + 3 B + 4 D`）** | 68.89 C / 72.81 B | 66.33 C | 95.1% | 85.9% | 47.6% | 89.4% | **57.2% (`52.44 D`)** | 释放 3 张纯 P 卡获 `pure_p gdn_ckpt` + `PureMtpOpt` + `+1.53 GiB` KV，`tidal +3.74`（`+11.8% QPS`） |
+| **S57A / S57B (新 6r 总冠)** | 单变量 **`SWING_COUNT=2`（`10 纯 P + 2 B + 4 D`）**（R1 `69.36 C med` / R2 **`69.69 C`** / 6r **`69.53 C`**） | **69.36 / 69.69 C (6r 69.53) / 73.66 B** | **66.81 / 67.13 C (6r 66.97)** | **95.5 / 94.1%** | 86.8 / 81.1% | **50.7 / 51.4%** | **85.9 / 91.0%** | **59.8 / 61.2% (`55.38 C`!)** | **`SWING=6→3→2` 单调 `+0.81` 刷新全系纪录！** `S57B` 8s 首破 `67+`、`tidal` 首升 C 级（`+6.68`, `QPS +22.3%`），全 48 轮 `TPOT95 <= 24.69ms` 零副作用 |
 
 ### 1.3 Atlas A5 8-Die（`950DT 96GB`, `v0.36.0`, `4P+4D SWING=3 @ c=112`, 全 `5,712–11,424 reqs / 0 err`）
 | 试验臂 | 单变量配置 | 7 场景 | 8 场景 | SLA | Tput | Eff | 核心分项与物理结论 |
@@ -71,6 +75,10 @@ sources: []
 | **S37（倒 U 上界）** | 单变量 **`AUTO_REBIND_D_REQS=48`**（相对 `S36`） | 70.81 B | 68.37 C | 73.17 | 67.91 | 66.23 | **锁死倒 U 上界（`-5.76`）**：`d_over>=48` 卡死 `2D` 增援且抬高 `d_idle<=19.2`，`tidal` 腰斩至 `33.60 (-16.97)`，实锤 **`d=24 < 36 >> 48`** |
 | **S38** | 单变量 **`AUTO_REBIND_MIN_P=5`**（保留 `pd_4p4d` 启动、`d=36`） | 74.56 B | 72.34 B | 77.62 | 71.63 | 67.18 | **破案 `r=1` 离群真凶**：`r=2/r=3` 极强，但初始 `4P+4D` 至 `hotspot/code_agent r=1` 才首次触发 `b1/b2` 冷切 Prefill 导致单轮崖跌 |
 | **S39 / S40** | 初始拓扑单变量 **`pd_5p3d` (`72.93 B`) / `pd_6p2d` (`75.94 B`, 8s `74.07 B`)** | 72.93 / 75.94 B | 71.31 / **74.07 B** | 75.84 / 79.31 | 69.81 / **72.87** | 66.47 / **67.57** | **100% 实锤 `kv_both` 冷切 Prefill 根因**：`S40` 全 3 弹性卡预热在 P 池后 `hotspot 56.65` 新高（`sp 34.9%→4.5%`）、`code_agent 60.39` 新高、`mm 91.45 (sp 3.3%)`，仅初始 `2D` 令 `batch_decode r=1` 两跳折返（`sp 31.3%`） |
+| **S41（高并发负结果）** | `S36` + AI Core + **`pure_p gdn_ckpt`（A5 `chunk32` 修复版）** | 74.73 B (`-1.84`) | 72.49 B | 77.95 | 71.61 | 67.04 | **高并发密度拐点反证**：1-Die `2.8K` 提速 `-43.4%`，但 8-Die `14 req/die` 下 `_run_fla_prefill` 2-pass+多 span `torch.cat` 致纯 P 峰值 prompt 吞吐 `36,015→29,167 tok/s (-19.0%)` |
+| **S42（AI Core 双新高）** | **纯 AI Core（`qsa_meta` Triton + `torch.where`, `gdn_ckpt=0`）** | **76.13 B** | **74.04 B** | 79.40 | **73.24** | **67.88** | **跨代普适净胜！** 7s/8s `Tput (73.24/72.56)` 与 `Eff (67.88/66.69)` 双创 A5 `v0.36` 历史新高，`mm 93.24 S (+10.3% QPS)`、`rag 93.52 S`、`hotspot TTFT95 -1467ms` |
+| **S43 vs S44 (S42+S44 6r)** | **`+ gdn_attn_builder` 免排序（`#29137`）** 同窗对照纯 AI Core R2（6r `74.51 B`） | **73.36** vs 72.74 B (6r 74.51) | **71.77** vs 70.71 B (6r 72.44) | 76.26 vs 75.59 | 70.19 vs 69.45 | 67.06 vs 66.78 | **跨代净正收益实证**：同窗背靠背 `S43` 胜 `S44` **`+0.62` (7s) / `+1.06` (8s)**，6/8 子集全面领先，`short_chat 91.71 S (100% SLA)`、`code_agent +4.28` |
+| **S46** | `S43` + **`FastTidal ft=6/8`**（`SWING=3`, `MIN_D=2`, 0 错） | 73.38 B | 71.70 B | 75.56 | 71.71 | 67.43 | `RSI_TIDAL` 重绑减半（`16→8`），连创 3 项 A5 `v0.36` 子集新高（`short_chat 91.73 S` / `batch 89.95 A` / `mm 93.32 S`），`tidal +6.68`；但暴露 **`MIN_D=2` 掉入 `6P+2D` 饿死 `high_mixed` (`85.92→75.92`, `-10` 分)** |
 
 ## 2. 负优化、跨代核反转与稳态降抖实证
 
@@ -97,6 +105,11 @@ sources: []
 - **弹性 PD 潮汐倒 U 律与 `kv_both` 首次 `D→P` 冷切 Prefill 根因**：
   - Atlas A5 同配 3 点实测锁死 `AUTO_REBIND_D_REQS` 倒 U 峰值 **`d=24 (75.95) < d=36 (76.57 / 6r 75.97) >> d=48 (70.81)`**；
   - `pd_4p4d (S36)` vs `pd_5p3d (S39)` vs `pd_6p2d (S40)` 实锤：初始在 D 池的 `kv_both` 卡在正式流量中首次 `D→P` 切换执行长 Prefill/ViT 时发生冷态编译/首触崖跌；`pd_6p2d` 让全 3 弹性卡先在 P 池热身彻底消灭重 Prefill 崖跌（`hotspot 56.65`, `sp 34.9%→4.5%`），但初始 `2D` 在纯解码首轮须连切两卡（`sp 31.3%`），指向「保持最优初始拓扑 + 放流前向全部 `kv_both` 卡做长文本/多模态 Prefill 预热并清 APC」的零折中方案。
+
+### 2.4 并发密度拐点、`SWING_COUNT` 极简 / `MIN_D` 防饿死与免排序跨平台陷阱
+- **`gdn_internal_prefill_checkpoints` 单卡并发密度拐点律**：修复 A5 `chunk32` `output_raw_beta` 双重 sigmoid 静默 Bug 并经 `HardwareCapability.FLA_GDN_PREFILL` 放行后，A5 1-Die 冷 Prefill 降 **`-43.4%`**（`2.8K`）/`-28.6%`（`11K`）/`-22.2%`（`22K`）；但 8-Die 高并发（`14 req/die`, `S41 74.73 B`）因 AscendC/FLA 缺单遍原位 checkpoint 触发 2-pass + 多 span `torch.cat`，致纯 P 峰值 prompt 吞吐从 `36,015 → 29,167 tok/s (-19.0%)`；对比之下无 `gdn_ckpt` 的纯 AI Core（`S42`）双破 A5 `v0.36` 吞吐与能效新高。
+- **弹性 `SWING_COUNT` 极简律与 `MIN_D` 防饿死律**：A3 16-Die 并发重绑峰值实测仅 2 卡，单变量收缩 `SWING_COUNT=6→3→2`（释放 `6→9→10` 张纯 P 卡）单调提分 `+0.81` 至新 6 轮总冠 **`S57A+S57B 69.53 C`**（`S57B 69.69 C` / 8s 首破 `67.13 C` / `tidal 55.38 C` 首升 C 级），且全 48 轮 `TPOT95 <= 24.69 ms`；A5 上放缓迟滞 `ft=4/4→6/8`（`S46`）虽使重绑减半（`16→8`）并创 3 项稳态子集新高，却因 `MIN_D=2` 允许切入 `6P+2D` 导致 `high_mixed_interference` 跌 `-10.0` 分（`85.92→75.92`），指向跨代统一解：收敛多余 `SWING_COUNT` 并锁定 `MIN_D` 下限（A5 `MIN_D=3`）。
+- **`gdn_attn_builder` 免排序分区（`#29137`）跨代收益与 `short_conv_attn` CUDA 陷阱**：在 A3（`+0.17`）与 A5（同窗 `+0.62/+1.06`）双代净胜；1-Die Profiler 捕获剩余唯一 `Sort (156.8 us, 0.031%)` 源自 `vllm/v1/attention/backends/short_conv_attn.py:L415`，但实证若改用设备侧 `3× nonzero()` 会在 CUDA 引入 3 次隐蔽 D2H 同步，不宜盲搬至上游 `vllm` 通用路径。
 
 ## 3. 关联技术页与排查入口
 - 沉淀通用定律：[PD 分离弹性重绑、MTP×HBM 带宽拐点、分块预算与视觉入图跨硬件物理定律](../wiki/inference/pd-disaggregation-elastic-mtp-and-chunking-laws.md)
