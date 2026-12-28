@@ -13,7 +13,7 @@ os_env: "Linux aarch64 & x86_64"
 workload: "Qwen4-35B-A3B-W4A8/FP8 CC-Bench v2.1 (8 subsets x 3 rounds, c=48..128, MTP=2)"
 outcome: partial
 status: verified
-updated: 2026-12-27
+updated: 2026-12-28
 tags: [qwen4, pd-disaggregation, nixl, h800, ascend-950, ascend-910c, lane-isolation, tpot-donor, saturation-envelope, anti-obsolescence, textgr-nz]
 sources: []
 ---
@@ -52,6 +52,11 @@ sources: []
    - **多模态 ViT ACLGraph（`cudagraph_mm_encoder=true`）与 `MTP_W8A8_MOE=1`**：A5 开启 `cudagraph_mm_encoder` 刷新多模态纪录（`98.2% / 52.65 QPS / TPOT95 9.82ms`）；`MTP_W8A8_MOE=1` 释放 `~804 MB` KV 显存并提速 `batch_decode`（A5 r3 `100% / 19.45 QPS`、A3 多模态 `81.9% / 11.04 QPS`），但在高复杂度热点/潮汐下略微降低草稿接受率，保持 `opt-in` 供显存受限或批量解码场景选用。
    - **Atlas A3（910C）四点并发包络与全量 2,374 题 MME 无损认证**：在 `S25/S26r` 栈上完成 `c=48/56/64/72` 四点实测（`bracket_gap=1 req/die, ceiling_verified=true`）及 3 连 A 级复验：`c=48` SLA 最优（`S26r 81.90 A`，`S30 prefill_min=1024 80.92 A medium` 为 A3 首例高置信度 A 级）；`c=64` 有效吞吐拐点（`S29 79.01 B medium`，较旧榜 `+4.40` 分，短对话 `15.54 QPS`、长文 RAG `100% / 10.31 QPS`，全局能效 `75.5` 领先 A5 `55.6`）；`c=72` 步入多模态悬崖（`38.4% @ TTFT95 1030ms`）。同栈 `S31` 全量 2,374 题 MME（`enable_thinking=false`）实测 **`2191.74 / 2800`**（`Perception=1533.88, Cognition=657.86, macro_acc=85.26%, errors=0`），高于冻结 `G0` Pure Stock 三连均值（`2186.23 ± 11.85`）`+0.46σ`，稳居 `±2σ [2162.5, 2209.9]` 无损带中心，14 项分项全健康。
 
+6. **Phase-2 上游最新镜像（`v0.36.0` / `12-27`）反过时审计与最小外科叠加定律（2026-12-28）**：
+   - **上游最新镜像吸收边界（严格区分社区前人成果与我方在审增量）**：对 `quay.io/ascend/vllm-ascend:nightly-main-a5`（`vLLM 0.36.0`, `86f638ed2`）与 `nightly-releases-v0.35.0rc-a3`（`b8491f6bd`）做逐文件源码审计确认：上游已合入社区作者 `@qjgggsse` 的 `#26460`、上游版 `build_qsa_metadata_triton`、`_forward_prefill_rows`（Prefill 尾部 MTP 裁剪）及 `#28024` 锁修复；但上游仍**未合入**我方在审的 `#28171`（持久 2D 突发 TextGR）、`#28296`（QSA 原地 Draft Decode 元数据更新，`supports_draft_decode_metadata_update` 仍为 `False`）、`O31`（`PREFILL_MTP_KV_ONLY` 剪枝 `1.63GB`）与 `MooncakeConnectorV2 kv_both`（`DualRoleMemfabricBackend`）。
+   - **`v0.36.0` 上游兼容红线与 13 文件最小外科叠加阶梯（Atlas A5 实测 0 错）**：(a) `v0.36.0` 废弃 `VLLM_KV_CACHE_LAYOUT=BLHNC`（仅支持 `LBNHC/LBHNC`），启动必须留空由引擎自动选择（`auto`）；(b) 严禁整文件覆写 `qsa.py / hardware_profile.py / connector.py / mtp.py`（会破坏上游 17 参算子签名或 `_forward_prefill_rows`），必须基于新镜像原文件做最小外科补丁；(c) Atlas A5 `v0.36.0` 逐阶实测：`S18` DP=8 Stock (`29.04 D`) -> `S19` Static `5P+3D` Rust `SR-BRing` (`75.09 B`, `device_urma` 原生打通) -> `S20` 11 文件外科叠加（`#28171 + O31 + MTP_W8A8_LM_HEAD + kv_both + FastTidal @ c=112, ngex=false`）跃升至 **`80.34 (A)`（`+5.25` 分）** -> `S21a` 单变量追加 **`#28296` 原地 Draft Decode 更新**再涨 **`+1.24` 分至 `81.58 (A, 0 错)`**（`basic_short_chat 98.4% / 54.73 gQPS`, `basic_batch_decode 100.0% / 18.84 gQPS`, `high_hotspot_skew 52.4%`）；在 `v0.36.0` 上 `enable_npugraph_ex=true` 虽在单轮热态刷出 `basic_short_chat 64.22 QPS / 9.43ms`、`basic_batch_decode 21.01 QPS / 9.28ms`、`adv_code_agent 9.79ms` 等极限峰值，但综合稳态略低于 `ngex=false`（`80.72/80.59 A` vs `81.58 A`），且 `v0.36.0` 并发甜蜜点锁定 `c=112`（`c=120` 回落至 `78.35 B`）。
+   - **Atlas A3 `12-27`（`b8491f6bd`）单变量验证 `#28296 + O28` 收益**：未带 `#28296 + O28` 时 `S36s` 每步 MTP Decode 触发 PyTorch 侧重建 QSA 元数据（`78.13 B`）；外科注入 `#28296 + O28_QSA_META_TRITON` 后 `S37` 单变量回升 **`+1.38` 分（`79.51 B`）**，`basic_batch_decode TPOT95` 从 `21.9ms` 骤降至 **`19.0ms（-2.9ms）`**、`basic_short_chat` 跃升至 **`91.3%`**、`adv_multimodal` 达 **`84.7% / 11.24 gQPS`**。
+
 ## 2. 负优化与无收益反例（必录 4 要素）
 
 ### 反例 A：6P+2D 小池硬泳道隔离（单向 / 双向存在门控 `LONG_REQUEST_TOKEN_THRESHOLD=10000`）
@@ -82,6 +87,11 @@ sources: []
 ### 反例 E：Atlas A3（910C）`MIN_D=1 (SWING=4)` 与 `WEIGHT_NZ_MODE=2` 及 Stage-1 Profile 物理天花板定位
 - **完整配置**：Atlas A3 8x 910C，`6P+2D + O31 + #28171 Persistent TextGR + MBT=8192 + EC=2GB`，`c=48`，分别实测：(1) `WEIGHT_NZ_MODE=2`（`S32`）vs 默认 `1`（`S26r/S30`）；(2) `SWING_COUNT=4, MIN_D=1` 允许扩出 `7P+1D`（`S34`）vs `SWING_COUNT=3, MIN_D=2`（`S26r`）；(3) 单卡 3 工况真流量 NPU Profile（`S33`，`r1_c1 / r2_c32 / r4_c4_prefill_16k`）。
 - **观测结果**：(1) `WEIGHT_NZ_MODE=2` 综合 `81.32 (A)`（vs `81.59 A / 81.49 A medium` 持平略低 `-0.27` 分，文本微涨但多模态回撤 `-4.1pp`），保持默认 `1`；(2) 放开 `MIN_D=1` 虽将 `high_tidal` 从 `48.4% / 10.38s` 推至 `50.7% / 9.12s`，但单 Decode 卡令 `basic_short_chat` 跌 `-19.4pp`（`89.9% -> 70.5%`）、多模态跌 `-15.2pp`（`82.6% -> 67.4%`），综合净亏 **`-4.37` 分**（`77.22 B`），与 A5 `S16a` 共同确立**8 卡集群跨代铁律：`SWING_COUNT=3, MIN_P=4, MIN_D=2`**；(3) `S33` Profile 实证当前 12-25 CANN `9.3.0` 栈在 A3 上 `in_proj_qkvz` 已达 `84.5%` Cube MAC 物理天花板，其余主体为 CANN 二进制融合核（`MoE GMM 25–34%`、`QSA 11–22%`、`GDN Phase-6 15–18%`）与自有 `#28171` 持久核（`8.8–9.2%`），5 连测稳居 `80.78–81.59 (A)`（含两例 `medium` 置信度 A 级 `S30 81.49 A` / `S35 81.03 A`）。
+
+### 反例 F：Atlas A3（64GB）`kv_both` 叠加 `CUDAGRAPH_MM_ENCODER=1` 显存越界与 `c=64` 下 `d_reqs=24` 过灵敏抽调
+- **完整配置**：Atlas A3 8x 910C（单卡可用 HBM `61.28 GiB`，`gpu_memory_utilization=0.90`），在 `S29`（`c=64` 冠军栈）上分别测试：(1) `FastTidal(4,4,d_reqs=24)`（`S39`）vs `sustain=8, cd=10, d_reqs=32`（`S29`）；(2) 开启 `CUDAGRAPH_MM_ENCODER=1`（`S40`）。
+- **观测结果**：(1) `S39` 在 `c=64` 下 `d_reqs=24` 依然过于灵敏地将 Prefill 卡翻给 Decode，导致综合分从 `77.09 (B, medium)` 回落至 `75.50 (B)`（`-1.59` 分，`adv_code_agent 49.5% -> 43.8%`、`adv_multimodal 55.7% -> 48.2%`），二次证实 A3 必须锁定 `d_reqs=32`；(2) `S40` 在 `b0/b1/b2`（`kv_both` + `FULL_DECODE_ONLY` ACLGraph）启动阶段捕获 ViT 图时触发 `NPU out of memory (Tried to allocate 274.00 MiB; 59.94/61.28 GiB allocated)`。
+- **工程边界**：A3 64GB `kv_both` 节点在 `gpu_memory_utilization=0.90` 下必须保持 `cudagraph_mm_encoder=false`（或在显式调低 `gpu_memory_utilization<=0.84` 权衡 KV 容量后再开）；潮汐触发阈值按跨代标定锁定 A3 `d_reqs=32`、A5 `d_reqs=24`。
 
 ## 3. 验证与复现
 
