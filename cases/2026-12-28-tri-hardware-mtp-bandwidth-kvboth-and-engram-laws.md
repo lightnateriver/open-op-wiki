@@ -14,7 +14,7 @@ workload: "35B-A3B Hybrid GDN/QSA MoE VLM · CC-Bench v2.1 (7-scenario online & 
 outcome: partial
 status: verified
 updated: 2026-12-29
-tags: [pd-disaggregation, kv-both, full-decode-only, elastic-flap, mtp, hbm-bandwidth, mbt-8192, engram-offload, vit-3bucket, static-kernel-507015, aicpu-fallback, gdn-prefill-checkpoint, pure-p, tidal-inverted-u, cold-rebind-prefill, swing-count, min-d-starvation, sort-free-partition, h800, ascend-910c, ascend-950]
+tags: [pd-disaggregation, kv-both, full-decode-only, elastic-flap, mtp, hbm-bandwidth, mbt-8192, engram-offload, vit-3bucket, static-kernel-507015, aicpu-fallback, gdn-prefill-checkpoint, pure-p, tidal-inverted-u, cold-rebind-prefill, swing-count, min-d-prefill-floor, sort-free-partition, h800, ascend-910c, ascend-950]
 sources: []
 ---
 
@@ -60,6 +60,7 @@ sources: []
 | **S55B / S56A (6r)** | **`+ gdn_attn_builder` 免排序分区（`vllm-ascend#29137`）**（R1 `68.93 C med` / R2 `68.50 C` / 6r `68.72 C`） | 68.93 / 68.50 C (6r 68.72) | 66.44 / 66.01 C (6r 66.22) | 94.1 / 95.5% | 90.8 / 89.2% | 49.1 / 47.9% | 88.0 / 88.4% | 53.7 / 52.1% | 单变量净增 **`+0.17`**（`S55B` vs `S55A`），创 `batch_decode 80.89 A` / `code_agent 48.18` |
 | **S56B** | 单变量 **`SWING_COUNT=6 → 3`（释放 `9 纯 P + 3 B + 4 D`）** | 68.89 C / 72.81 B | 66.33 C | 95.1% | 85.9% | 47.6% | 89.4% | **57.2% (`52.44 D`)** | 释放 3 张纯 P 卡获 `pure_p gdn_ckpt` + `PureMtpOpt` + `+1.53 GiB` KV，`tidal +3.74`（`+11.8% QPS`） |
 | **S57A / S57B (新 6r 总冠)** | 单变量 **`SWING_COUNT=2`（`10 纯 P + 2 B + 4 D`）**（R1 `69.36 C med` / R2 **`69.69 C`** / 6r **`69.53 C`**） | **69.36 / 69.69 C (6r 69.53) / 73.66 B** | **66.81 / 67.13 C (6r 66.97)** | **95.5 / 94.1%** | 86.8 / 81.1% | **50.7 / 51.4%** | **85.9 / 91.0%** | **59.8 / 61.2% (`55.38 C`!)** | **`SWING=6→3→2` 单调 `+0.81` 刷新全系纪录！** `S57B` 8s 首破 `67+`、`tidal` 首升 C 级（`+6.68`, `QPS +22.3%`），全 48 轮 `TPOT95 <= 24.69ms` 零副作用 |
+| **S58A（倒 U 右支证伪）** | 单变量 **`SWING_COUNT=1`（`11 纯 P + 1 B + 4 D`）** | 68.93 C / 72.88 B | 66.41 C | 94.4% | 82.3% | 51.2% | 85.2% | **62.5% (`56.26 C`)** | **闭合 4 点倒 U 锁死 `SWING=2` 峰顶（`-0.76` vs `S57B`）**：仅余 1 卡摆动使 `tidal` 微升 `+0.88` 但 `high_mixed` 回撤 `-5.8pp`，证实 `SWING=6→3→2→1` 严格倒 U |
 
 ### 1.3 Atlas A5 8-Die（`950DT 96GB`, `v0.36.0`, `4P+4D SWING=3 @ c=112`, 全 `5,712–11,424 reqs / 0 err`）
 | 试验臂 | 单变量配置 | 7 场景 | 8 场景 | SLA | Tput | Eff | 核心分项与物理结论 |
@@ -78,7 +79,8 @@ sources: []
 | **S41（高并发负结果）** | `S36` + AI Core + **`pure_p gdn_ckpt`（A5 `chunk32` 修复版）** | 74.73 B (`-1.84`) | 72.49 B | 77.95 | 71.61 | 67.04 | **高并发密度拐点反证**：1-Die `2.8K` 提速 `-43.4%`，但 8-Die `14 req/die` 下 `_run_fla_prefill` 2-pass+多 span `torch.cat` 致纯 P 峰值 prompt 吞吐 `36,015→29,167 tok/s (-19.0%)` |
 | **S42（AI Core 双新高）** | **纯 AI Core（`qsa_meta` Triton + `torch.where`, `gdn_ckpt=0`）** | **76.13 B** | **74.04 B** | 79.40 | **73.24** | **67.88** | **跨代普适净胜！** 7s/8s `Tput (73.24/72.56)` 与 `Eff (67.88/66.69)` 双创 A5 `v0.36` 历史新高，`mm 93.24 S (+10.3% QPS)`、`rag 93.52 S`、`hotspot TTFT95 -1467ms` |
 | **S43 vs S44 (S42+S44 6r)** | **`+ gdn_attn_builder` 免排序（`#29137`）** 同窗对照纯 AI Core R2（6r `74.51 B`） | **73.36** vs 72.74 B (6r 74.51) | **71.77** vs 70.71 B (6r 72.44) | 76.26 vs 75.59 | 70.19 vs 69.45 | 67.06 vs 66.78 | **跨代净正收益实证**：同窗背靠背 `S43` 胜 `S44` **`+0.62` (7s) / `+1.06` (8s)**，6/8 子集全面领先，`short_chat 91.71 S (100% SLA)`、`code_agent +4.28` |
-| **S46** | `S43` + **`FastTidal ft=6/8`**（`SWING=3`, `MIN_D=2`, 0 错） | 73.38 B | 71.70 B | 75.56 | 71.71 | 67.43 | `RSI_TIDAL` 重绑减半（`16→8`），连创 3 项 A5 `v0.36` 子集新高（`short_chat 91.73 S` / `batch 89.95 A` / `mm 93.32 S`），`tidal +6.68`；但暴露 **`MIN_D=2` 掉入 `6P+2D` 饿死 `high_mixed` (`85.92→75.92`, `-10` 分)** |
+| **S46** | `S43` + **`FastTidal ft=6/8`**（`SWING=3`, `MIN_D=2`, 0 错） | 73.38 B | 71.70 B | 75.56 | 71.71 | 67.43 | `RSI_TIDAL` 重绑减半（`16→8`），连创 3 项 A5 `v0.36` 子集新高（`short_chat 91.73 S` / `batch 89.95 A` / `mm 93.32 S`），`tidal +6.68`；但迟滞过慢拖累切回效率（`high_mixed 76.2% SLA`） |
+| **S47（证伪 `MIN_D=3`）** | `S43` 单变量 **`MIN_D=2 → 3`**（封死 `6P+2D`，`ft=4/4`, 0 错） | 71.37 B | 70.19 B | 73.69 | 68.53 | 66.82 | **彻底证伪「`6P+2D` 饿死混合负载」假说！** 刷 4 项 Tier-1/2 新高（`batch 90.23 A/20.47 QPS`, `code_agent 61.56`）且 `max_sp` 降 `2.46×`（`78.2→31.8%`），但 `high_mixed` 反降至 `80.32 A`（`-5.6` vs `S43`）且 `high_tidal` 暴跌 `-18~22` 分至 **`28.79 D (22.4% SLA)`**，实证 A5 Tier-3 强依赖 `6P+2D` Prefill 产能 |
 
 ## 2. 负优化、跨代核反转与稳态降抖实证
 
@@ -106,9 +108,9 @@ sources: []
   - Atlas A5 同配 3 点实测锁死 `AUTO_REBIND_D_REQS` 倒 U 峰值 **`d=24 (75.95) < d=36 (76.57 / 6r 75.97) >> d=48 (70.81)`**；
   - `pd_4p4d (S36)` vs `pd_5p3d (S39)` vs `pd_6p2d (S40)` 实锤：初始在 D 池的 `kv_both` 卡在正式流量中首次 `D→P` 切换执行长 Prefill/ViT 时发生冷态编译/首触崖跌；`pd_6p2d` 让全 3 弹性卡先在 P 池热身彻底消灭重 Prefill 崖跌（`hotspot 56.65`, `sp 34.9%→4.5%`），但初始 `2D` 在纯解码首轮须连切两卡（`sp 31.3%`），指向「保持最优初始拓扑 + 放流前向全部 `kv_both` 卡做长文本/多模态 Prefill 预热并清 APC」的零折中方案。
 
-### 2.4 并发密度拐点、`SWING_COUNT` 极简 / `MIN_D` 防饿死与免排序跨平台陷阱
+### 2.4 并发密度拐点、`SWING_COUNT` 四点倒 U / `MIN_D=2` Prefill 产能刚需与免排序跨平台陷阱
 - **`gdn_internal_prefill_checkpoints` 单卡并发密度拐点律**：修复 A5 `chunk32` `output_raw_beta` 双重 sigmoid 静默 Bug 并经 `HardwareCapability.FLA_GDN_PREFILL` 放行后，A5 1-Die 冷 Prefill 降 **`-43.4%`**（`2.8K`）/`-28.6%`（`11K`）/`-22.2%`（`22K`）；但 8-Die 高并发（`14 req/die`, `S41 74.73 B`）因 AscendC/FLA 缺单遍原位 checkpoint 触发 2-pass + 多 span `torch.cat`，致纯 P 峰值 prompt 吞吐从 `36,015 → 29,167 tok/s (-19.0%)`；对比之下无 `gdn_ckpt` 的纯 AI Core（`S42`）双破 A5 `v0.36` 吞吐与能效新高。
-- **弹性 `SWING_COUNT` 极简律与 `MIN_D` 防饿死律**：A3 16-Die 并发重绑峰值实测仅 2 卡，单变量收缩 `SWING_COUNT=6→3→2`（释放 `6→9→10` 张纯 P 卡）单调提分 `+0.81` 至新 6 轮总冠 **`S57A+S57B 69.53 C`**（`S57B 69.69 C` / 8s 首破 `67.13 C` / `tidal 55.38 C` 首升 C 级），且全 48 轮 `TPOT95 <= 24.69 ms`；A5 上放缓迟滞 `ft=4/4→6/8`（`S46`）虽使重绑减半（`16→8`）并创 3 项稳态子集新高，却因 `MIN_D=2` 允许切入 `6P+2D` 导致 `high_mixed_interference` 跌 `-10.0` 分（`85.92→75.92`），指向跨代统一解：收敛多余 `SWING_COUNT` 并锁定 `MIN_D` 下限（A5 `MIN_D=3`）。
+- **弹性 `SWING_COUNT` 四点倒 U 律与 A5 `S47` 证伪 `MIN_D=3`**：A3 16-Die 并发重绑峰值实测仅 2 卡，单变量收缩 `SWING_COUNT=6→3→2`（释放 `6→9→10` 张纯 P 卡）单调提分 `+0.81` 至新 6 轮总冠 **`S57A+S57B 69.53 C`**（`S57B 69.69 C` / 8s 首破 `67.13 C` / `tidal 55.38 C` 首升 C 级），且全 48 轮 `TPOT95 <= 24.69 ms`；继续缩至 `SWING_COUNT=1`（`S58A`）反跌 `-0.76` 分至 `68.93 C`（`mixed 85.2%`），完整闭合 4 点倒 U 曲线并锁死 **`SWING=2`** 全局峰顶。A5 上单变量 **`S47`（`MIN_D=2→3`）**彻底证伪早先基于 `S46` 提出的「`6P+2D` 饿死混合负载」猜想：封死 `6P+2D` 虽创 4 项 Tier-1/2 新高并压缩方差 `2.46×`（`max_sp 31.8%`），却使 `high_mixed` 反降至 `80.32 A`（`-5.6` vs `S43`）且 `high_tidal` 暴跌 `-18~22` 分至 `28.79 D (22.4% SLA)`，实证 A5 `c=112` 全部 Tier-3 场景均强依赖 `6P+2D` Prefill 产能，必须保留 `MIN_D=2`。
 - **`gdn_attn_builder` 免排序分区（`#29137`）跨代收益与 `short_conv_attn` CUDA 陷阱**：在 A3（`+0.17`）与 A5（同窗 `+0.62/+1.06`）双代净胜；1-Die Profiler 捕获剩余唯一 `Sort (156.8 us, 0.031%)` 源自 `vllm/v1/attention/backends/short_conv_attn.py:L415`，但实证若改用设备侧 `3× nonzero()` 会在 CUDA 引入 3 次隐蔽 D2H 同步，不宜盲搬至上游 `vllm` 通用路径。
 
 ## 3. 关联技术页与排查入口
