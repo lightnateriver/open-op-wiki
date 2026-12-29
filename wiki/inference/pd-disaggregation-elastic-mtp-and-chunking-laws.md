@@ -90,8 +90,14 @@ sources:
   1. **MoE 共享/路由动态量化复用（`QUANT_REUSE=1`）**：在 fused MoE 算子内部复用共享与路由动态量化，压降 **`GroupedMatmulSwigluQuantV2` 均耗 `-9.1%`**（`106.7 → 97.0 us`，`4.27 → 3.88 ms/step`）并降端到端 **Decode ITL `-3.5%`**（`13.93 → 13.44 ms`）；收益发生于 fused op 内部而非独立 `DynamicQuant` 调用次数（三臂均为 `10/step`）。
   2. **PLE 卷积权重预排布（`PLE_PREPACK=1`）**：将 **`Transpose` 调用压降 `-33%`**（`3.14 → 2.11 calls/step`，`50.8 → 32.1 us/step`），同时证伪「PLE prepack 可消减 `Cast`」（三臂 `Cast` 均保持 `103.4/step` 未变）。
 
-### 14. MRV2 动态 MTP（`q=1` 预捕）零切换税 FULL ACLGraph 定律
-- **机理与实证**：在 MRV2 架构下，启动期一次性预捕全部档位计算图（含 `q=1` 零投机回退图：CUDA FULL `13/13` + Prefill FULL `13/13` + Decode FULL `21/21`，总耗时 `12 s`），运行时按并发梯队与接受率 EMA 动态升降投机步数 `k`。Atlas A3 1-Die 实机验证覆盖 **`MTP=2`（`k=2→1→0→1→2` 完整 5 相位升降）** 与 **`MTP=1`（`k=1→0→1` 3 相位升降）**，服务 READY 后动态切档全程达成 **0 `KeyError` / 0 eager fallback / 0 graph miss / 0 运行时重捕图** 的 100% FULL ACLGraph 零切换税无损运行。
+### 14. MRV2 动态 MTP（`q=1` 预捕）零切换税 FULL ACLGraph 与多模态双门控定律
+- **机理与实证**：在 MRV2 架构下，启动期一次性预捕全部档位计算图（含 `q=1` 零投机回退图：CUDA FULL `13/13` + Prefill FULL `13/13` + Decode FULL `21/21`，总耗时 `12 s`），运行时按并发梯队与接受率 EMA 动态升降投机步数 `k`。Atlas A3 1-Die 实机验证覆盖 **`MTP=2`（`k=2→1→0→1→2` 完整 5 相位升降）** 与 **`MTP=1`（`k=1→0→1` 3 相位升降）**，全程达成 **0 `KeyError` / 0 eager fallback / 0 graph miss / 0 运行时重捕图** 零切换税无损运行。
+- **零投机免税与多模态双门控**：① 启用 `skip_draft_prefill_on_zero=True`（DP=1）可消除 `k=0` 时的草稿 Prefill 税，令高并发降档贴近纯静态 `MTP=0`；② 多模态低并发若需保留投机红利，仅关 `disable_on_encoder_active=False` 仍会被第二道门 `mm_ratio_threshold=0.5`（`reason=mm_ratio`）强切 `k=0`，须同步将 `mm_ratio_threshold > 1.0` 并交由 `batch_tier + min_accept_rate` 精细控档。
+
+### 15. 统一生产多模态预热（`MM_WARMUP_PER_PREFILL=2`）、`idle_home` 稳态重力与广谱派发受限单算子融合反例
+- **统一生产多模态预热律**：放流前对每台 Prefill 直发 `2` 帧 + 经路由 `1` 帧 `320×180` 图像并重置 APC（`apc_reset=True`），消除 `1.8–2.0 s` 首帧编译毛刺而不污染前缀缓存——**Atlas A5 `S54`** 将 `adv_multimodal` 波动由 `16.3%` 压降 **27× 至 `0.6%`**（`92.68 S high`，7s `75.10 B` / 8s `73.05 B`），**NVIDIA H800**（`NixlConnector image-first`）达成全 8/8 `conf=high`（7s `79.88 B` / 8s `78.51 B`，`adv_mm 64.27 C`），**Atlas A3** 叠合 `QUANT_REUSE=1`（`S62B 69.92 C`，降功耗 + `S63` MME `2166.61` 无损）。严禁将预热队列与旧冷启跑次混榜（防 `MIXED_WARMUP_COHORT`）。
+- **`idle_home` 稳态重力靶点**：高压波过后路由在空闲窗口按 `--auto-rebind-idle-home-p` 自动回归稳态主场——A5 锁定 **`idle_home=5/1`**（`S53 +1.17`、`S54 tidal +8.94`）；A3 实证 `12/1`（`S63A 69.39`）过激回拉伤多模态，调松至 **`idle_home=11/1`**（`S63B 69.79 / 8s 67.34` 并列 #1，7/8 `conf=high`，`adv_mm 83.05 A high`）为最优平衡点。
+- **广谱派发受限下单一算子融合负结果（`+8.2%`）**：在 2K Prefill `~198 ms` 广谱碎 gap（跨 GDN/QSA/PLE/MoE）下，单一算子融合（GDN `fused_qkv_norm`）暖尾实测反慢 **`+8.2%`**（排除 JIT），坐实必须走 Prefill 图化捕获（ACLGraph / PIECEWISE）而非零散单算子融合。
 
 ## 多硬件与平台适配矩阵（Hardware Matrix）
 
@@ -114,6 +120,7 @@ sources:
 - **严禁在弹性重绑集群中将路由器连接池 `pool_idle_timeout` 设为长于后端 `uvicorn 5s` keep-alive 且缺失响应头前健康重选**：默认 `reqwest 90s` 会触发排空期半关闭 502（实测收紧为 `3s` + 单次重选后实现 `11,424 req / 16` 次重绑 **0×502**）；亦严禁将重 Decode 首段静态卡死在 `6P+2D`（`S52 rebinds=0` 仍仅 `37.09 D` vs `5P+3D` 重力进入 `50.86 D, 1.78×`）。
 - **严禁将旧基座 trace 中的已修靶点误判为当前基线残留缺陷，或把 `PLE_PREPACK` 误判为可降 `Cast`**：`4c69fe449` 2K Prefill trace 证实结构性派发受限（`74.5%` 碎 gap / ATen churn），但其中 QSA `masked_fill` AI_CPU 已由 `2af0904187` / `6feade1e48` 消除；`PLE_PREPACK=1` 仅降 `Transpose -33%`，`Cast`（`103.4/step`）完全不变。
 - **严禁外置脚本追瞬时 P/D 队列比做弹性重绑**：要么低阻尼抖振反伤且引发 drain 竞态错，要么强阻尼 `0` 重绑徒增复杂度。
+- **严禁在广谱 Launch/Dispatch-Bound 2K Prefill 路径上盲堆单一算子融合，或混排冷启/预热榜单**：GDN `fused_qkv_norm` 单算子融合在 2K Prefill 暖尾反慢 **`+8.2%`**；多模态动态 MTP 若只关 `disable_on_encoder_active` 而忽略 `mm_ratio_threshold=0.5` 会被第二道门静默锁死 `k=0`；冷启跑次与 `MM_WARMUP_PER_PREFILL=2` 预热跑次严禁混榜（`MIXED_WARMUP_COHORT`）。
 
 ## 验证方式与观测指标（How to verify）
 1. **摆动卡图一致性**：启动前核对所有 `kv_both` 实例 `compilation_config.cudagraph_mode == FULL_DECODE_ONLY`，压测后核查第 3 轮 TPOT P95 相对第 1 轮无阶跃抬升（`<= 1.2×`）。
