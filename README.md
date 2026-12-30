@@ -26,7 +26,7 @@ open-op-wiki/
 │   ├── concepts/             # 跨硬件、跨框架底层硬原理
 │   ├── inference/            # 推理优化（通用主题+多硬件矩阵，单平台用 npu-*/gpu-* 前缀）
 │   ├── data-pipeline/        # 数据管线优化
-│   └── system/               # Host CPU / 内存 / OS 内核 / Profiling（cpu-*/mem-*/os-*）
+│   └── system/               # Host CPU / 内存 / OS / Profiling / 症状决策树与负面清单
 ├── cases/                    # L4 单项实证、多步消融与无收益/回滚复盘卡片
 ├── probes/                   # GPU + NPU + Host CPU/NUMA/OS 全栈统一探测包
 ├── templates/                # 5 类标准模板（含 templates/hardware.md）
