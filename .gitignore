@@ -1,0 +1,21 @@
+# Obsidian local workspace state
+.obsidian/workspace.json
+.obsidian/workspace-mobile.json
+.obsidian/cache
+
+# OS & Editor junk
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Local search / index caches (e.g., QMD / SQLite)
+.qmd/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
