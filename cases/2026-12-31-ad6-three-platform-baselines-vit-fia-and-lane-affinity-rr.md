@@ -1,0 +1,66 @@
+---
+title: "35B-A3B 多模态 MoE 三硬件（H800 / Ascend 950DT / Ascend 910C）无损视觉基准、ViT Attention 实测与长短泳道亲和路由（+16.6%）复盘"
+domain: inference
+granularity: L4
+accelerator: npu
+chip: [910c, 950, h100]
+interconnect: hccs
+bottleneck: [queueing, compute, comm]
+model_arch: vlm
+hardware: "8x NVIDIA H800 / 6x Ascend 950DT (Atlas A5) / 16-Die (8x Card) Ascend 910C (Atlas A3)"
+stack: "vLLM 0.35.x / vLLM-Ascend / CANN 9.3.0 / HTTP Lane-Affinity Proxy"
+os_env: "Linux / Containerized Serving (zero-interference multi-tenant isolation)"
+workload: "35B-A3B Hybrid MoE-VLM, 6-subset AD-6 commercial workload (8 req/physical-card, req=96, rounds=3, discard-first-round, 4x1080P lossless real driving frames)"
+outcome: success
+status: verified
+updated: 2026-12-31
+tags: [vlm, moe, 910c, 950, h800, vit-attention, fia, prefix-affinity, lane-isolation, threshold-cliff, ad6, no-gain]
+sources:
+  - wiki/hardware/ascend-910c.md
+  - wiki/hardware/ascend-950.md
+---
+
+# 35B-A3B 多模态 MoE 三硬件无损视觉基准、ViT Attention 实测与长短泳道亲和路由复盘
+
+## 背景与优化目标
+- 在统一商业多模态车端/云端混合基准（6 子集：`ad_1` 短交互、`ad_2` 长吐字、`ad_3` 4×1080P 无损多路实拍视觉、`ad_4` 长上下文队头阻塞、`ad_5` 热点突刺、`ad_6` 潮汐混合）下，以**每物理卡固定 8 并发**（`req=96`、`rounds=3`、丢弃冷轮、强制轮间全副本 `/reset_prefix_cache`）建立 NVIDIA H800、Ascend 950DT 与 Ascend 910C 三硬件同口径无损基线，并系统定位 910C 的端到端瓶颈与可复现优化边界。
+- 严格遵循无损红线：禁止通过降分辨率/缩减 ViT token 数换分，禁止跳过轮间全副本前缀缓存重置。
+
+## 三硬件同口径无损基线（均 `confidence=high, errors=0`）
+
+| 平台（并发口径） | 综合分 | `ad_1` 短交互 | `ad_2` 长吐字 | `ad_3` 4×1080P 视觉 | `ad_4` 长文 HOL | `ad_5` 热点突刺 | `ad_6` 潮汐混合 | 备注 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| NVIDIA H800（8 卡 `c=64`） | **67.88** | 92.47 (`6.64/卡`) | 89.46 (`6.5ms`) | 22.29 (`13.9%`, `2.50s`) | 83.59 (`91.7%`) | 84.94 (`99.3%`) | 66.85 (`69.3%`) | 物理能效 `2.48–2.64M tok/MW` |
+| Ascend 950DT（6 卡 `c=48`） | **53.71** | 91.59 (`3.74/卡`) | 88.52 (`12.4ms`) | 1.86 (`1.7%`, `4.93s`) | 74.48 (`81.6%`) | 59.83 (`67.7%`) | 45.21 (`47.7%`) | `ad_1` 达 910C 的 `4.0×` |
+| Ascend 910C（16 Die=8 卡 `c=64`） | **39.30** | 81.97 (`0.95/卡`) | 77.31 (`23.6ms`) | 0.00 (`0.0%`, `4.99s`) | 45.21 (`54.9%`) | 31.90 (`40.3%`) | 36.33 (`43.6%`) | 主拓扑 `DP16×TP1` |
+
+## 瓶颈诊断证据
+- **无损 4×1080P 视觉物理墙（`ad_3`）**：单张 1080P 图像经 ViT 产生 `8,160` patches，4 路共 `32,640` patches（`8,198` LLM tokens）。910C 上单条冷请求即使在 `c=1` 下 `TP1` 需 `1.46 s`、`TP2` 需 `1.05 s`、`TP4` 仍需 `0.92 s`，均超过 `800 ms` TTFT SLA；连 8×H800 在 `c=64` 下也仅达 `13.9%`（`2.50 s`），证明无损 4×1080P 在 `800 ms` 门槛下属于算力与排队结构墙。
+- **ViT Encoder 算子剖析（`mm_encoder_attention.py`，4×27=108 次调用占 `1,543 ms / 33.3%`）**：`head_size=72, TND` 形态下，现有 `npu_fused_infer_attention_score + pad→128`（`14.26 ms`）实测已为 910C 最快实现，且跨请求合批 `32,768`（`14.03 ms`）与 `4×8,192`（`14.27 ms`）几乎无差（Cube 已饱和）。
+- **混合长短上下文队头阻塞与门槛凸性（`ad_4` / `ad_5`）**：默认轮询将 16–24K 长文均匀泼洒到 16 个副本，既破坏前缀缓存（APC）命中，又污染全部副本导致 800ms 短指令被长预填充拖死；而将短请求改为 `least-loaded` 时，在 `ad_5` 均值位于 `1.0–1.3 s`（略高于 `800 ms` 门槛）的过载区间内，均匀分摊反而让所有副本集体落在门槛之上，导致 SLA 通过率由 `40.3%` 暴跌至 `21.2%`。
+
+## 分步消融与收益记录（910C 16-Die `DP16×TP1`, `c=64`, 全量 `2,016` 请求 `0` 错）
+
+| 步骤 | 优化项（粒度） | 归因类型 | 关键变更（脱敏参数/思路） | 综合分 | 关键子集变化 | 副作用 | 结论 |
+| :--- | :--- | :--- | :--- | ---: | :--- | :--- | :--- |
+| Step 0 | Stock RR Baseline | 基线 | `DP16×TP1` + 标准轮询代理（`backlog=1024`, 流式 `read1`） | 39.30 | `ad_4 54.9% / 4.53`, `ad_5 40.3% / 3.85`, `ad_6 43.6% / 2.99` | 无 | 基线 |
+| Step 1 | 长前缀亲和集中 + 短泳道隔离 + 短请求 `least-loaded`（L3） | `联合改动` | `long_chars=30000`, `long_per_die=8`, 短请求优先避开在飞长请求副本后走 `least-loaded` | 43.02 (`+3.72`) | `ad_4` 跃至 **`94.8% / 9.59` (`2.12×`, spread `1.37%`)**；但 `ad_5` 跌至 `21.2% / 1.94` | 过载门槛区 `ad_5` 掉点 | 拆解定位 `ad_5` 根因 |
+| Step 2 | **长前缀亲和集中 + 干净短泳道 RR（`lane_affinity_rr`, L3）** | `单变量`（仅改短泳道由 `least-loaded`→RR） | 保持长前缀亲和与短泳道隔离不变，干净短泳道改回 Round-Robin | **45.81 (`+6.51` / `+16.6%`)** | **`ad_4 94.8% / 9.47` (`2.09×`, spread `1.13%`)**、`ad_5` 恢复 **`37.9% / 3.71`**、`ad_6` 升至 **`46.2% / 2.81`** | `0` 错、`confidence=high`、精度严格无损 | **保留（opt-in 沉淀）** |
+
+## 尝试但无收益 / 失败回滚记录（No-Gain & Reverted Attempts）
+
+| 尝试的优化项 | 结果 | 实测指标变化 | 为什么没收益 / 失败根因 | 是否已反哺对应 Wiki |
+| :--- | :--- | :--- | :--- | :--- |
+| 910C ViT Attention 去 pad（原生 `head_size=72`）或 `pad→80` / 换 `npu_fusion_attention` | `no-gain` | `14.26 ms` → `21.15 ms` (`+48.3%`) / `21.40 ms` / `16.36 ms` (`+14.7%`) | 910C `npu_fused_infer_attention_score + pad→128` 完美契合分形对齐，已是最优路径 | `[ascend-910c.md](../wiki/hardware/ascend-910c.md)` |
+| 910C `DP8×TP2` / `DP4×TP4` 换视觉低延迟 | `failed` | 全卷 `39.30 → 36.47` (`-2.83`)，`ad_1` TPOT95 `25.6 → 26.4 ms`；`TP4` `c=1` 仍 `0.92 s > 800 ms` | 跨 Die AllReduce 吞噬小并发解码收益且无法将 4×1080P 压进 `800 ms` | `[ascend-910c.md](../wiki/hardware/ascend-910c.md)` |
+| 视觉预填充调大 `max-num-batched-tokens=32768`（对比 `16384`） | `no-gain` | `c=1: 1.41s vs 1.43s`，`c=4: 4.80s vs 4.9–5.3s` | 视觉预填充已算力饱和，增大 batch token 上限无收益且增加混合场景排队风险 | `[ascend-910c.md](../wiki/hardware/ascend-910c.md)` |
+| 短泳道过载区采用 `least-loaded` 均衡 | `reverted` | `ad_5` SLA `40.3% → 21.2%`（`-19.1pp`） | 当平均负载略高于 SLA 门槛时，均匀分摊使全部请求集体超时；RR 的方差让低载副本稳定过线（门槛凸性律） | 本案例已单变量证伪 |
+| 代理未全副本扇出 `/reset_prefix_cache`（仅重置 1/16） | `failed`（测量失真） | 虚高假分 `58.38`（实测修正后 `43.02 / 45.81`） | 跨轮次前缀泄漏制造伪高命中；已强制代理全副本并行扇出并校验非 200 返回 `502` | 已反哺压测门禁与代理实现 |
+
+## 提炼的可复用规律与反哺清单
+- **正向可复用规律**：
+  1. **长前缀亲和集中 + 干净短泳道 RR（`lane_affinity_rr`）**：将同前缀长请求集中到同一副本（吃满 APC，`long_per_die=8`），同时将短请求隔离到无在飞长请求的干净副本并走 RR，兼顾长文队头阻塞消除（`ad_4 54.9%→94.8%`）与门槛过载区方差红利（`ad_5 21.2%→37.9%`）。
+  2. **多模态大请求免全量 JSON 解析键提取**：对超过 `256 KiB` 的多图 base64 请求体直接做固定切片 SHA-1 哈希分类为长请求，避免 Python GIL 下高并发全量 `json.loads` 阻塞代理。
+- **边界校准与反例**：
+  - 910C 上 ViT `head_size=72` 勿再尝试去 `pad→128` 或回退 `npu_fusion_attention`；主服务拓扑继续锁定 `DP16×TP1` 而非 `DP8×TP2`；
+  - 950DT（Atlas A5）容器运行无 `/dev/devmm_svm` 且需 `--privileged`（规避 `507033`），非交互 SSH 会话下 `nohup setsid` 无法保活，长跑须用独立容器或 `tmux`。
