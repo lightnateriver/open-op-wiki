@@ -52,7 +52,7 @@ sources:
 - **Dual-DP 全并发预热约束**：`DP>=2` 基准测试必须以 **`>= max(C, dp_size*4)`** 的全目标并发预热，否则正式窗口会触发单次 `11.1 s` `ArgSort` rank 冷启动尖刺。
 - **Host 线程配比**：在确认容器 `nr_throttled=0` 后，2 卡部署将 `OMP_NUM_THREADS` 由 `8` 降至 `4` 可单变量提升长文本吞吐 `+3.88%` 并降低短文本 ITL P99 `-25.3%`（详见 [Host CPU/内存/OS 排查决策树](../../playbooks/host-os-triage.md)）。
 - **无驱动容器 CPU 单测约束**：在未挂载宿主机 NPU 驱动的容器内运行 `pytest` 单元测试时，`import torch` 自动加载 `torch_npu` 会因缺 `libascend_hal.so` 失败；必须注入 `TORCH_DEVICE_BACKEND_AUTOLOAD=0`。
-- **多模态 ViT `head_size=72` 与 `DP8×TP2` 实测边界（2026-12-31 增补）**：910C 上 `mm_encoder_attention`（`head_size=72, TND`）现有 `npu_fused_infer_attention_score + pad→128`（`14.26 ms`）已为最快实现（快于未 pad `21.15 ms`、`pad→80` `21.40 ms` 与 `npu_fusion_attention+pad→128` `16.36 ms`）；同 16-Die 集群切 `DP8×TP2` 令 6 子集综合分倒退（`39.30 → 36.47`）且 `ad_1` TPOT95 劣化，主服务拓扑维持 `DP16×TP1` 并叠加 `lane_affinity_rr`（长前缀亲和 + 干净短泳道 RR，综合分 `39.30 → 45.81`），详见 [三硬件无损视觉基准与长短泳道亲和路由复盘](../../cases/2026-12-31-ad6-three-platform-baselines-vit-fia-and-lane-affinity-rr.md)。
+- **多模态 ViT `head_size=72` 与 `DP8×TP2` 实测边界（2026-12-31 增补）**：910C 上 `mm_encoder_attention`（`head_size=72, TND`）现有 `npu_fused_infer_attention_score + pad→128`（`14.26 ms`）已为最快实现（快于未 pad `21.15 ms`、`pad→80` `21.40 ms` 与 `npu_fusion_attention+pad→128` `16.36 ms`）；同 16-Die 集群切 `DP8×TP2` 令 6 子集综合分倒退（`39.30 → 36.47`）且 `ad_1` TPOT95 劣化，主服务拓扑维持 `DP16×TP1 + MTP=1` 并叠加 `lane_affinity_rr` + 事件驱动首字唤醒单飞与已热粘性（`400ms`, `gpu-mem 0.95`，综合分 `39.30 → 49.91 high, +27.0%`），详见 [三硬件无损视觉基准、事件单飞亲和路由与 MTP=1 复盘](../../cases/2026-12-31-ad6-three-platform-baselines-vit-fia-and-lane-affinity-rr.md)。
 
 ## 5. Profiling 工具链与核心指标
 - 主力工具：`msprof`、`torch_npu.profiler`、`npu-smi`。
