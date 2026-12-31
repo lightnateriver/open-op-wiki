@@ -6,16 +6,18 @@ accelerator: npu
 chip: 950
 interconnect: [single-card, hccs, roce]
 status: verified
-updated: 2026-12-28
-tags: [hardware-profile, ascend, npu, 950, 950dt, 950pr, atlas-a5, arch35, dav-3510, lingqu, cannbot-dsl, mxfp8, mxfp4, hif8, uos, triton-ascend, bsa, nd-only, urma, simt, ascendc, mix-1c2v, el0004]
+updated: 2026-12-30
+tags: [hardware-profile, ascend, npu, 950, 950dt, 950pr, atlas-a5, arch35, dav-3510, lingqu, cannbot-dsl, mxfp8, mxfp4, hif8, uos, triton-ascend, bsa, nd-only, urma, simt, ascendc, mix-1c2v, el0004, training, mfu]
 sources:
   - cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md
   - cases/2026-12-23-ascend-950dt-35b-a3b-full-stack-pd-urma-and-l2dram.md
   - cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md
   - cases/2026-12-26-ascend-950dt-910c-ccv21-rust-autotidal-and-anti-blackhole.md
   - cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md
+  - cases/2026-12-30-ascend950-moe-training-mfu.md
   - raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md
   - raw/2026-12-23-inference-ascend950-cannbot-dsl-notes.md
+  - raw/2026-12-30-system-ascend950-mfu.md
 ---
 
 # Ascend 950DT (Atlas A5) 硬件约束档案
@@ -47,7 +49,7 @@ sources:
   - **架构代号与宏陷阱**：`NpuArch=3510`、`AIC_version=AIC-C-310`、`--npu-arch=dav-3510`、恒定 **`AIC : AIV = 1 : 2`**、Cube 最小分形 **`M0 = 16`**；编译器宏 `__NPU_ARCH__=3510`、`__CCE_AICORE__=310`、`__DAV_C310__=1`（**注意 `#if __CCE_AICORE__ == 310` 在 950 上为真，切勿误判为旧 310P！**）；
   - **跨 SKU 可变参数（严禁硬编码，`PRC-ARCH-002`）**：35 款 SKU（9 款 950PR + 26 款 950DT）中 AIC 核数横跨 **`4 / 8 / 28 / 32 / 36`**，主频存在 **`1650 MHz` 与 `1800 MHz` 双档**（PR 与 DT 均有两档），所有 Kernel 须运行时调 `PlatformAscendC::GetCoreNumAic()/GetCoreNumAiv()` 查询；
   - **A5 新增关键算子通路、寄存器配额与原生数值格式**：原生新增 **`L0C→UB` 直通**、**`UB→L1` 直通**、**`SSBuffer`（同 Block 内 AIC↔AIV 少量标量片上传输）**、**RegBase 256 B VReg 双发 Vector**（架构可见 **32 个 × 256 B 矢量数据寄存器 + 8 个 × 32 B 掩码寄存器 + 各 4 个 × 32 B 非对齐搬入/出寄存器**；OOO 物理重命名池 68 VReg / 32 PReg）、**原生 SIMT（32 线程 Warp，≤2048 线程/核，直访 GM）**，支持 BF16 / FP16 / FP8 / **HiFloat8（`torch_npu.hifloat8`，38 档指数 `[-22, 15]`）** / MXFP8 / MXFP4；
-  - **白皮书表 3-1 Roofline 防高估红线（`cannbot-dsl` 官方调优指南核验）**：表 3-1 标称总 TFLOPS 含 Cube+Vector 合计，纯矩阵乘 Roofline 须取**仅 Cube 峰值**（32 AIC 档仅 Cube 为 BF16 `432` / FP8 `865` / MXFP4 `1730` / TF32 `216 T`，若误用合计峰值会分别高估 **`+12.5% / +6.2% / +3.1% / +12.5%`**；36 AIC 档仅 Cube 为 `486 / 973 / 1946 / 243 T`）；
+  - **白皮书表 3-1 Roofline 防高估红线（`cannbot-dsl` 官方调优指南核验 + 本机 950 DT 实证印证）**：表 3-1 标称总 TFLOPS 含 Cube+Vector 合计，纯矩阵乘 Roofline 须取**仅 Cube 峰值**（32 AIC 档仅 Cube 为 BF16 `432` / FP8 `865` / MXFP4 `1730` / TF32 `216 T`，若误用合计峰值会分别高估 **`+12.5% / +6.2% / +3.1% / +12.5%`**；36 AIC 档仅 Cube 为 `486 / 973 / 1946 / 243 T`）。**本机 `Ascend950DT_9582`（32 AIC）BF16 训练回放实测印证该仅 Cube 峰值**：单卡中档视频 QKV 前向达 `432 TFLOP/s` 峰值的 **`99.50%`**（专家升维 `91.07%`、注意力前/反向 `83.79% / 87.21%`），8 卡 50 步 BF16 MoE 合成回放稳态 MFU 达 **`50.157%–53.260%`**（切换 `npu_moe_init_routing_v2 + npu_moe_token_unpermute` 单变量增单卡吞吐 **`+8.76% / +8.96%`**，详见 [950 DT 训练回放案例](../../cases/2026-12-30-ascend950-moe-training-mfu.md)）；
   - **ISA 缺口与 BF16 Cube 舍入边界**：`dav-3510` 屏蔽 `f8e4m3→f16` 指令、`f32→int8` 须经 `half`、FP16 Subnormal FTZ 最小正规数为 `6.10e-5`（`eps < 6.10e-5` 须升 FP32 计算防 `NaN`）；BF16 Cube 硬件 `mmad k=256` 物理拆 `2×128`，硬件舍入误差模型 $\sigma \approx 2.6\times 10^{-6}\sqrt{\lceil K/128\rceil}$（与实现 Bug 分离）；
   - **动态热降频特征（多机公开实证）**：持续满载触发温控降频（950DT 稳态约 **`-13.7%`**、950PR 约 **`-9.9%`**、跨 Session 漂移约 **`~5%`**），测速须同进程固定热身后 `A-B-A-B` 交替并同步读 `npu-smi info -t common` 负载 `curFreq`。
 
@@ -124,7 +126,7 @@ sources:
 - 精度验收：扩散侧优先核对编码前 `float64` Latent PSNR/CosSim 与逐头 `max_diff`；LLM/VLM 侧以全量 2,374 题 MME 为硬门禁（950DT W4A8-MXFP Pure Stock `2,163.47`；5 层优化栈 `MTP=1 2,181.37/2,163.05`、`MTP=2 2,170.06`，`parsed 94.4%–95.7%`）。
 
 ## 6. 关联实证案例与技术页
-- 实证案例（DiT 扩散）：[8×Ascend 950 DT 真实权重多模态扩散全栈优化、Ascend C M1–M6 Attention 与 192 组 Serving 复盘](../../cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md) · [8×Ascend 950 DT 多模态音视频扩散 SP=8 全链路分步消融与近无损 MXFP8/INT8-PV Attention 复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md)
+- 实证案例（DiT 扩散与训练回放）：[8×950DT 视频 MoE 训练回放的整步 MFU、分块与并行对照](../../cases/2026-12-30-ascend950-moe-training-mfu.md)（附 [复算表](../../raw/2026-12-30-system-ascend950-mfu.md)） · [8×Ascend 950 DT 真实权重多模态扩散全栈优化、Ascend C M1–M6 Attention 与 192 组 Serving 复盘](../../cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md) · [8×Ascend 950 DT 多模态音视频扩散 SP=8 全链路分步消融与近无损 MXFP8/INT8-PV Attention 复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md)
 - 实证案例（LLM/VLM 服务）：[Ascend 950DT 8 卡全栈优化、DEVICE_URMA PD 与 L2 DRAM 实证复盘](../../cases/2026-12-23-ascend-950dt-35b-a3b-full-stack-pd-urma-and-l2dram.md) · [Ascend 950DT / 910C 闭环自动潮汐重绑、反黑洞路由与 `nightly-main-a5` 新镜像排雷实证](../../cases/2026-12-26-ascend-950dt-910c-ccv21-rust-autotidal-and-anti-blackhole.md)
 - 跨生态架构审计：[Ascend 950 全生态源码与架构规范审计及四桶盘点](../../cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md) · [调研证据登记](../../raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md) · [CANNBot-DSL 0.8.5 调研笔记](../../raw/2026-12-23-inference-ascend950-cannbot-dsl-notes.md)
 - 关联技术页：[Ascend 950 微架构、五层 API/DSL 与排障规范](../inference/npu-ascend-950-kernel-architecture-and-dsl.md) · [Ascend 950 Attention / MoE / Vector 融合与训练反向模式](../inference/npu-ascend-950-attention-moe-and-fusion-patterns.md) · [Ascend 多平台低比特 GEMM 布局、动态 M 与整网收益边界](../inference/npu-ascend-w8a8-gemm-layout-and-dispatch.md) · [Ascend 稠密低比特 Attention、块稀疏与片上融合算子开发](../inference/npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md) · [Ascend 融合算子数值合同与异步生命周期边界](../inference/npu-ascend-operator-numerics-and-async-contracts.md) · [Ascend NPU 序列并行通信流水与显存治理](../inference/npu-ascend-sp-quanta2a-comm-overlap-and-memory.md) · [扩散链路的容量边界、条件缓存与测量归因](../inference/diffusion-capacity-and-measurement.md) · [Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md) · [昇腾 CANN 官方推理配方与工具链导览](../system/npu-ascend-official-ecosystem-and-agent-tooling.md)

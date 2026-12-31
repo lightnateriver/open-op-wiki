@@ -6,8 +6,8 @@ accelerator: npu
 chip: 910c
 interconnect: [single-card, hccs, roce]
 status: verified
-updated: 2026-12-23
-tags: [hardware-profile, ascend, npu, 910c, atlas-a3]
+updated: 2026-12-30
+tags: [hardware-profile, ascend, npu, 910c, atlas-a3, training, mfu]
 sources:
   - cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-hybrid-opt.md
   - cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-r5-hybrid-opt.md
@@ -15,6 +15,8 @@ sources:
   - cases/2026-12-16-35b-a3b-moe-gdn-three-track-production-serving.md
   - cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md
   - cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md
+  - cases/2026-12-30-ascend910c-moe-training-mfu.md
+  - raw/2026-12-30-system-ascend910c-mfu.md
 ---
 
 # Ascend 910C 硬件约束档案
@@ -57,10 +59,11 @@ sources:
 - 主力工具：`msprof`、`torch_npu.profiler`、`npu-smi`。
 - 重点关注：算力提升后 Host 调度/Launch 占比是否反而放大（Compute/BW 变快后常暴露 CPU 瓶颈）。2×910C 混合架构实测（`TorchNPUProfilerWrapper` Level1 + PipeUtilization）显示 Stock 基线 Device WAIT 高达 `66.7%`（HCCL `18.0%`）；`prof-r1` 引入重叠与 MTP1 后 WAIT 降至 `41.33%`（HCCL 非重叠墙钟 `3.20%`），剩余空闲 `43.5%` 为 `0.1–1 ms` 步内/图外 eager 下发空隙（`aclrtLaunchKernelWithHostArgs`）；Round 5 clean `prof-r3`（`S6`：`DP2xTP1+EP2 + D1 + W8A8_NZ LM Head + SuperKernel`）稳态 Decode **`WAIT%` 进一步降至 `3.35%`**（**`96.65%`** NPU 忙碌：`MegaMoe 40.29%`、`SuperKernel 22.52%`、`MatMulV2 14.36%`、`W8A8 LM Head 3.93%`、`_hc_combine 2.57%`）。
 - **已测频率观测边界**：910C 在某实测窗口 253 个正式点记录到 `1850/1850 MHz` 且原因码 `0`（与 910B3 随机 INT8 窗口 `1600/1800 MHz` 降频表现不同，不可跨平台套用运行频率分母）；详见 [Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md)。
+- **8 卡 = 16 Die 训练 MFU 计分与带宽分母口径（实训核验）**：单机 8×910C 为 **16 个执行 Die**（每 rank 对应 1 die），核算训练 MFU 必先核对物理卡数与 Die 数及约定峰值——24 层视频扩散 MoE 实训按 `16 × 363.7248 TFLOP/s`（`5.8195968 PFLOP/s`）与单 die 带宽 `1.6 TB/s` 计分，长窗 411–1000 步稳态 MFU `36.376% → 41.448%`（计入存盘与验证全程为 `34.487% → 38.689%`）；若将单 die 峰值切换为 `376 TFLOP/s`，同组 50 步独立复验由 `35.664% / 40.668% / 40.990%` 缩放为 `34.50% / 39.34% / 39.65%`（直接改变 40% 达标判定），跨轮对比须锁定同一峰值分母并同步报告步时与每 die 有效 token/s（见 [910C 训练长窗与精度复验](../../cases/2026-12-30-ascend910c-moe-training-mfu.md)）。
 
 ## 6. 关联实证案例与技术页
 - 35B-A3B 混合 GDN/MoE 实证案例：[Round 1–4](../../cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-hybrid-opt.md) · [Round 5](../../cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-r5-hybrid-opt.md) · [Round 6](../../cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-r6-hybrid-opt.md) · [三线融合生产服务与双机复核](../../cases/2026-12-16-35b-a3b-moe-gdn-three-track-production-serving.md)
-- Ascend 通用/GEMM 实证案例：[Ascend 三平台 W8A8 GEMM 边界](../../cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md) · [Ascend 性能测量与工具边界反例](../../cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md)
+- Ascend 通用/GEMM 与训练实证案例：[8×Ascend 910C 视频扩散 MoE 训练整步 MFU、长窗复验与精度边界](../../cases/2026-12-30-ascend910c-moe-training-mfu.md)（附 [910C 计时摘要](../../raw/2026-12-30-system-ascend910c-mfu.md)） · [Ascend 三平台 W8A8 GEMM 边界](../../cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md) · [Ascend 性能测量与工具边界反例](../../cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md)
 - 关联技术与运维页：[Ascend 1P1D 解码全图捕获、MTP 与 HCCS 调优](../inference/npu-ascend-vllm-pd-decode-graph-and-hccs.md) · [Ascend 三平台 W8A8 GEMM 布局与分派](../inference/npu-ascend-w8a8-gemm-layout-and-dispatch.md) · [Ascend 融合算子数值合同与生命周期](../inference/npu-ascend-operator-numerics-and-async-contracts.md) · [Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md) · [昇腾官方生态与 Agent 工具链导览](../system/npu-ascend-official-ecosystem-and-agent-tooling.md) · [vLLM Recipes 跨硬件校准](../inference/vllm-recipes-api-and-cross-hardware-verification.md) · [Atlas A3 HDK 25.5.1 升级与 CANN 9.3.0 对齐 Runbook](../../playbooks/ascend-a3-hdk-upgrade.md)
 - 精确筛选命令：`python scripts/query_kb.py --chip 910c`
 - 查无收益反例：`python scripts/query_kb.py --chip 910c --outcome no-gain`

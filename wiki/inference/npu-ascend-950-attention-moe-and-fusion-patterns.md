@@ -11,14 +11,16 @@ hardware: "Ascend 950 系列（950PR / 950DT / Atlas 350，4–36 AIC，AIC:AIV=
 stack: "CANN 9.2–9.3 / Ascend C / CANNBot-DSL 0.8.5 / CCE / CATLASS v2.3 / ops-tilelang / Triton-Ascend 3.6 / DeepGEMM-Ascend / FlashMLA / DeepEP-Ascend / TorchTitan-NPU"
 os_env: "Linux"
 status: seed
-updated: 2026-12-28
-tags: [950, cannbot-dsl, attention, paged-attention, split-kv, gqa, moe, grouped-matmul, mc2, vector-fusion, mxfp8, hif8, mxfp4, backward, ascendc, block-sparse]
+updated: 2026-12-30
+tags: [950, cannbot-dsl, attention, paged-attention, split-kv, gqa, moe, grouped-matmul, mc2, vector-fusion, mxfp8, hif8, mxfp4, backward, ascendc, block-sparse, training]
 sources:
   - raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md
   - raw/2026-12-23-inference-ascend950-cannbot-dsl-notes.md
+  - raw/2026-12-30-system-ascend950-mfu.md
   - cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md
   - cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md
   - cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md
+  - cases/2026-12-30-ascend950-moe-training-mfu.md
 ---
 
 # Ascend 950 高性能 Attention、MoE GroupedMatmul、高频 Vector 融合与训练反向模式
@@ -65,7 +67,7 @@ sources:
 6. **`ChunkLoss` / `FusedLinearCrossEntropy`（大词表训练）**：沿 Token 维切 chunk（`1024–2048`）或用 950 `L0C→UB` 128 KiB 双缓冲交接环直接片上算 `LogSumExp + NLL` 避免物化 `[B*S, Vocab]` FP32 logits（`CANNBot-DSL` `fused_linear_cross_entropy` 在 950PR `(512,1024,155648)` 相对仓内分离基线省 **`-957.4 µs` / `-33.8%`**），反向本地 FP32 累加 `dW_vocab` 将 $K$ 次 ReduceScatter 合并为 **1 次**。
 
 ### 3. MoE 反向、低精度前反向一致与 Vector 反向准则
-- **MoE 融合与 GroupedMatmul 三核分工**：推理侧 `grouped_matmul_finalize_routing`（MXFP8 + `L0C→UB` split-M + 共享专家融合，`CANNBot-DSL` 公开报告相对内置 `aclnnGroupedMatmulFinalizeRoutingV3` 几何均值快 **`1.23×`**、最高 **`1.58×`**，极端不均场景 `0.83×`）与 `mega_moe`/`moonep`（动态冗余专家确定性 `dispatch`/`prefetch_weight`/`combine`/`reduce_grad`）均可作为 950 参考样板；训练侧前向 `Y = XW` 与激活梯度 `dX = dY W^T` 走 `MGroupedContiguousWithPsumLayout`；权重梯度 `dW = X^T dY` 走 `KGroupedContiguousWithPsumLayout`（变长 `eff_shape_k`），覆盖写模式（`!kWithAccumulation`）入口**必调 `epilogue.aiv_zero_empty_groups` 清零 0-token 专家**。需要 bit-exact 确定性 `dW` 时用 StreamK + 固定树 AIV 规约（`schedule mode 1`），规避浮点 `SetAtomicAdd` 顺序漂移。
+- **MoE 融合与 GroupedMatmul 三核分工**：推理侧 `grouped_matmul_finalize_routing`（MXFP8 + `L0C→UB` split-M + 共享专家融合，`CANNBot-DSL` 公开报告相对内置 `aclnnGroupedMatmulFinalizeRoutingV3` 几何均值快 **`1.23×`**、最高 **`1.58×`**，极端不均场景 `0.83×`）与 `mega_moe`/`moonep`（动态冗余专家确定性 `dispatch`/`prefetch_weight`/`combine`/`reduce_grad`）均可作为 950 参考样板；训练侧前向 `Y = XW` 与激活梯度 `dX = dY W^T` 走 `MGroupedContiguousWithPsumLayout`；权重梯度 `dW = X^T dY` 走 `KGroupedContiguousWithPsumLayout`（变长 `eff_shape_k`），覆盖写模式（`!kWithAccumulation`）入口**必调 `epilogue.aiv_zero_empty_groups` 清零 0-token 专家**。需要 bit-exact 确定性 `dW` 时用 StreamK + 固定树 AIV 规约（`schedule mode 1`），规避浮点 `SetAtomicAdd` 顺序漂移。**本机 8×950 DT BF16 训练回放单变量实证**：将专家排序派发切换为 `npu_moe_init_routing_v2 + npu_moe_token_unpermute`（反向保留输入与门控概率梯度）使双流 800/896 宽稳态单卡吞吐分别提升 **`+8.76% / +8.96%`**（MFU `47.901%→52.097%` / `48.336%→52.667%`，50 步数值全过）；固定四路并发下将专家分块由 `65,536 → 24,576` 行在独立前反向复测同工作量提速 **`+2.52%`**（`113.165→110.378 ms`，详见 [950 DT 训练回放案例](../../cases/2026-12-30-ascend950-moe-training-mfu.md)）。
 - **低精训练前反向一致（950 SuperPoD 公开实证）**：
   - **Block `32×32` MXFP8 权重 + 双轴激活量化（`all_block_fp8`/`mix`，公开报 `1.2×` vs BF16）**：权重单次按 `32×32` 块量化并广播 `s1`/`s2` 两套尺度，保证前向 $W$ 与反向 $W^T$ 数值 100% 一致；激活前向一次双轴量化出沿 $K$ 与沿 $M$ 视图，反向仅需量化 `dY` 一次；路由专家 MXFP4 QAT 走 `MXFP4 → Block MXFP8` 一步融合转换。
   - **`all_hif8` Per-Tensor Current Scaling（公开报 `1.3×` vs BF16）**：HiF8 锥形精度覆盖 38 档指数（`[-22, 15]`），标量 scale 转置不变，省双轴量化（暂不支持 FSDP 预量化与 MXFP4 QAT）。
@@ -78,6 +80,7 @@ sources:
 - **盲信 `mte2_ratio ≈ 1.0` 对多轴交错 Reduce（`ARAR...`）强行改大块预搬**：仅在碎读病态（`R1*dtypeSize ≤ 16 B`）获益；中等 64 B burst 相对原 Reduce 路径实测反而变慢 **`28% ~ 10×`**。
 - **极端路由不均 MoE 场景盲目替换内置 `aclnnGroupedMatmulFinalizeRoutingV3`**：`CANNBot-DSL` `grouped_matmul_finalize_routing` 公开报告几何均值快 `1.23×`（最高 `1.58×`），但在极端路由不均分布下相对内置算子仅 **`0.83×`**（反慢），须按实际 token 分布同口径单变量复测再决策。
 - **950 DT 20 步 DiT 块稀疏掩码过度复用（`mask_reuse=3/4`）**：相对 `mask_reuse=2`（`17.82 s`）无净提速（`17.94 / 17.92 s`）且微纹理发软，掩码计算本身占比极低不应过度拉长复用周期。
+- **950 DT 独立十头 32.8B MoE 训练中用按头 2 路并行替代全八路分片，或逐槽发送全部 12 份专家输入（3 步短测实证）**：按头并行虽相对全八路分片少发 **`-41.09%`** 逻辑字节并省 **`4.80 GiB`** 显存，但因通信事件已与计算重叠，第 2–3 步均值反由 `79.847 → 80.328 s`（MFU `35.798%→35.583%`）；逐槽发送全部 12 份专家输入每步触发 `18,480` 次交换暴慢至 `111.157 s/步`（按头去重降至 `1,056` 次回落到 `79.972 s/步`，仍未超过全八路分片，详见 [950 DT 训练回放案例](../../cases/2026-12-30-ascend950-moe-training-mfu.md)）。
 
 ### 负优化与副作用（Regression / Pitfalls）
 - **多核直接对 `dgamma`/`dbeta` 调用 `GM AtomicAdd`**：950 实测 `ATOMIC_GM` 单次往返延迟约 **`16,900 cycles`**，64 AIV 并发抢写同一 `[H]` 向量会引发原子拥塞雪崩并破坏确定性。
@@ -91,4 +94,4 @@ sources:
 ## 实证案例与关联条目
 - 关联硬件卡：[Ascend 950 硬件约束档案](../hardware/ascend-950.md)
 - 关联技术页：[Ascend 950 微架构、五层 API 与排障规范](npu-ascend-950-kernel-architecture-and-dsl.md) · [Ascend 稠密低比特 Attention 与片上融合](npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md) · [Ascend 三平台 GEMM 布局与分派](npu-ascend-w8a8-gemm-layout-and-dispatch.md)
-- 关联案例与溯源：[8×950 DT 实权全栈优化与 Ascend C M1–M6 Attention 复盘](../../cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md) · [Ascend 950 全生态调研与四桶盘点](../../cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md) · [8×950 DT SP=8 多模态消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md) · [调研证据登记](../../raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md) · [CANNBot-DSL 0.8.5 调研笔记](../../raw/2026-12-23-inference-ascend950-cannbot-dsl-notes.md)
+- 关联案例与溯源：[8×950DT 视频 MoE 训练回放的整步 MFU、分块与并行对照](../../cases/2026-12-30-ascend950-moe-training-mfu.md) · [8×950 DT 实权全栈优化与 Ascend C M1–M6 Attention 复盘](../../cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md) · [Ascend 950 全生态调研与四桶盘点](../../cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md) · [8×950 DT SP=8 多模态消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md) · [950DT 训练复算表](../../raw/2026-12-30-system-ascend950-mfu.md) · [调研证据登记](../../raw/2026-12-23-inference-ascend950-ecosystem-and-kernel-survey.md) · [CANNBot-DSL 0.8.5 调研笔记](../../raw/2026-12-23-inference-ascend950-cannbot-dsl-notes.md)

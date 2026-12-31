@@ -7,7 +7,7 @@ chip: [x86, arm64, kunpeng, any]
 interconnect: [numa, pcie, any]
 bottleneck: [cpu-bound, numa-remote, os-sched, memory-cap, io-bound]
 status: seed
-updated: 2026-12-28
+updated: 2026-12-30
 tags: [playbook, triage, cpu, memory, numa, linux, os]
 sources:
   - cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md
@@ -23,6 +23,8 @@ sources:
   - cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md
   - cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md
   - cases/2026-12-28-rtx5090-moe-audio-vllm-quant-and-spec-ablation.md
+  - cases/2026-12-30-ascend910c-moe-training-mfu.md
+  - cases/2026-12-30-ascend950-moe-training-mfu.md
 ---
 
 # Host CPU、内存、NUMA 与操作系统瓶颈排查决策树
@@ -54,6 +56,7 @@ sources:
 | **Ascend 950 容器启动报 `507033 (TsdOpen failed)`，或 8 卡双 4-NPU 域 HCCL 建链报 `EI0006`** | 核查容器 `/dev/ub*` 灵衢设备节点、`--cap-add` 权限与是否残留旧 `/dev/devmm_svm`；跑 `npu-smi info -t topo` 查是否拆为 `0–3`/`4–7` 双域并核对 `HCCL_NPU_SOCKET_PORT_RANGE` | **沿用 910B 容器模板漏挂 950 灵衢设备节点 / 双 4-NPU UB 域与 `HCCL_NPU_SOCKET_PORT_RANGE=auto` 冲突（`os-sched` / `comm`）** | 补全挂载 `/dev/{ubcore,uburma,ubagg,ummu,hisi_soc_cache_mgmt}` + `--cap-add=IPC_LOCK/SYS_NICE/SYS_RESOURCE` 并移除 `/dev/devmm_svm`；双 4-NPU 域务必执行 `unset HCCL_NPU_SOCKET_PORT_RANGE`。见 [Ascend 950 硬件约束档案](../wiki/hardware/ascend-950.md) 与 [Ascend 950 全生态审计案例](../cases/2026-12-23-ascend-950-architecture-and-kernel-ecosystem-survey.md) |
 | **8 卡 Ascend 950 DT 启动 BF16 分层卸载（DLO）常驻服务直接报 `aclrtMallocHostWithCfg` `EL0004`，但宿主机 `free -h` 仍有数百 GiB 可用内存** | 检查是否同时开启 `--enable-distributed-layerwise-offload --dlo-no-use-allgather --dlo-resident-layers 50`，估算 8 rank 各自锁页的 Host pinned DMA 总量（如 `8 × ~38.5 GiB`） | **每 rank 独立锁页完整 BF16 权重打爆 Ascend 宿主机锁页内存池（Pinned DMA Pool）上限，非普通系统 RAM 不足（`memory-cap`）** | 96 GiB 950 DT 直接关闭 DLO 让 50 层 DiT/文本/VAE 全常驻 HBM，仅将超大静态投影（如 `~26 GiB` 宽 AdaLN 权重）惰性移至**普通非锁页 CPU RAM**；若必须开 DLO 跑 BF16，须保留默认 allgather 切分拷贝（禁加 `--dlo-no-use-allgather`）。见 [Ascend 950 档案](../wiki/hardware/ascend-950.md) 与 [950 DT 实权全栈复盘](../cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md) |
 | **高并发 `FULL_DECODE_ONLY` CUDA Graph 推理服务无报错却稳定掉速 `2%–4%`，或 8 卡纯 DP 启动/冷启抖动** | 检查环境是否误继承训练侧 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`，并核对 8 卡是否共享同一 Triton/Inductor/FlashInfer JIT 缓存目录与 CPU 核集 | **`expandable_segments:True` 与静态 KV + CUDA Graph 固定内存池冲突（`memory-cap`） / 多卡共享 JIT 缓存文件锁争抢（`os-sched`）** | 静态 KV + `FULL_DECODE_ONLY` CUDA Graph 推理必须显式 **`unset`** `expandable_segments`（5090 vLLM 实测开启反慢同卡 `-2.35%` / 8 卡长稳 `-4.09%`）；8 卡纯 DP 按卡划零重叠物理核 + 独立本地 NVMe JIT 缓存。见 [Blackwell 消费卡 vLLM MoE 量化与无损投机](../wiki/inference/gpu-blackwell-vllm-moe-quant-and-spec-decode.md) 与 [Intel x86_64 264-vCPU 档案](../wiki/hardware/cpu-x86-intel-f6m173.md) |
+| **昇腾 NPU（910C / 950 DT）多卡训练开启异步预取、提前回搬或拉长同步间隔后，步时暴涨且最差卡 `alloc_retries` 飙升** | 并列采集最差卡分配重试次数、设备已分配峰值、Host 锁页池与传输/回搬时序，与同形状按需回搬基线对照 | **提前回搬/过长同步间隔拉长设备缓存驻留生命周期，挤压反向工作区触发高频分配重试（`memory-cap`）** | 退回同形状按需回搬并收短同步间隔，及时释放大中间张量并逐层回收梯度直至全卡 `retries=0`（实测 910C 四路残差提前回搬 5 步 17 次重试、步时 `71.6→90.9 s`；950DT 原生四路残差第 2 步 128 次重试 MFU 仅 `10.43%`、融合与逐层回收后归零；同步间隔拉长至 4 层亦使重试 `0→3`、MFU `46.22%→42.62%`）。见 [910C 训练长窗复验](../cases/2026-12-30-ascend910c-moe-training-mfu.md) 与 [950 DT 训练回放](../cases/2026-12-30-ascend950-moe-training-mfu.md) |
 
 ## 2. 二分排查步骤
 
