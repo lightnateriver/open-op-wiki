@@ -62,6 +62,7 @@ sources:
 | 代理未全副本扇出 `/reset_prefix_cache`（仅重置 1/16） | `failed`（测量失真） | 虚高假分 `58.38`（实测修正后 `43.02 / 45.81`） | 跨轮次前缀泄漏制造伪高命中；已强制代理全副本并行扇出并校验非 200 返回 `502` | 已反哺压测门禁与代理实现 |
 | 固定定时单飞窗口（`350ms`）过期后遗忘 `PREFIX_MAP` | `partial`（高方差） | `ad_5` spread `24.3%`（`medium`） | 固定睡眠在 Leader 快时白等、慢时提前撞冷，且窗口过期后将同热点租户后到请求重新打散到冷副本；改为事件首字节唤醒 + 已热前缀粘性后 spread 降至 `6.31%–9.03%`（`high`） | 已反哺事件驱动单飞代理 |
 | 调低 `--gpu-memory-utilization`（`0.95 → 0.92`） | `no-gain` | A3 `49.91 (high) → 49.68 (medium)`（`ad_6` spread 升至 `16.9%`）；A5 `56.1 → 56.02` | 减少可用 KV 反而放大潮汐场景轮间波动，定档保持 `0.95` | 本案例已单变量证伪 |
+| **910C 16-Die & 950DT 6-Card `Mooncake/DEVICE_URMA` PD 分离（含双向潮汐）对比同构混部 `v5.9`** | `no-gain`（场景边界） | 910C：`10P+6D` `46.28` / `8P+2B+6D` `33.91` / `12P+4D` 双向 `35.71` 均低于混部 **`49.91 (high)`**；950DT：`4P+2D` `48.26` 低于混部 **`56.02 (C)`**（虽 `TPOT95` 压到 `10.0–10.9ms`） | **KV 直传本身非瓶颈**（910C 1,927 次 `p50=2.18ms / p99=96ms`）；根因是中并发预填/TTFT 主导负载（`8 req/card`、长文+预填潮汐）下，固定切出 25–37% 卡专做解码形成零和博弈（`10P+6D` 虽在 `ad_4` 以 `98.3%` 反超混部，但 `ad_6` 饿死掉 20 点；扩到 `12P+4D` 抬 `ad_6` `+8.5` 却让 4D 解码拥堵打穿 `ad_4/ad_5`）；**PD 分离的主场是高并发解码/严格 ITL 负载（如 `c=96–128`），而非中并发预填主导混合负载** | `[ascend-910c.md](../wiki/hardware/ascend-910c.md)` |
 
 ## 提炼的可复用规律与反哺清单
 - **正向可复用规律**：
@@ -69,5 +70,7 @@ sources:
   2. **在线 Profile → `MTP=1` 闭环**：在 910C 算力饱和态（`aicore=100%`）叠加 `MTP=1` 投机解码，单 Die TPOT 降 `-30%~-34%`、聚合增 `+36%~+50%`，整网 16-Die `ad_1 +38%` / `ad_2 +43%` / `ad_4` Goodput 达基线 `2.49×`，综合分定档 **`49.91 (high)`**（`+27.0%`）。
   3. **多模态大请求免全量 JSON 解析键提取**：对超过 `256 KiB` 的多图 base64 请求体直接做固定切片 SHA-1 哈希分类为长请求，避免 Python GIL 下高并发全量 `json.loads` 阻塞代理。
 - **边界校准与反例**：
+  - **PD 分离 vs 同构混部的负载分水岭律**：高并发解码/严格 ITL 主导负载（`c=96–128`）选 `PD 分离 + 自动潮汐`；中并发预填/TTFT 主导混合负载（`8 req/card`）选 `同构混部 + MTP=1 + lane_affinity_rr + 事件驱动单飞与粘性`；
+  - **PD 工程两项必避坑**：① Decode 启用 `MTP=1` 配 `MooncakeConnectorV2` 时，Prefill 侧也必须同时传 `--speculative-config '{"method":"mtp","num_speculative_tokens":1}'`（配合 `VLLM_ASCEND_PREFILL_MTP_KV_ONLY=1`），否则因 KV 层元数据缺失 `mtp.layers.*` 拒收；② 950DT `MooncakeConnectorV2 TP1` 默认 NHD 会报 `requires exactly one KV head per TP rank`，必须显式设 `VLLM_KV_CACHE_LAYOUT=BLHNC`，且起服后须跑 16 条顺序冷建链探针将首次 URMA Jetty 46s 尖刺压至 `~193ms`；
   - 910C 上 ViT `head_size=72` 勿再尝试去 `pad→128` 或回退 `npu_fusion_attention`；主服务拓扑继续锁定 `DP16×TP1` 而非 `DP8×TP2`；
   - 950DT（Atlas A5）容器运行无 `/dev/devmm_svm` 且需 `--privileged`（规避 `507033`），非交互 SSH 会话下 `nohup setsid` 无法保活，长跑须用独立容器或 `tmux`。
