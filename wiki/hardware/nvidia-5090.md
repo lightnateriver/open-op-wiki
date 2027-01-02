@@ -6,8 +6,8 @@ accelerator: gpu
 chip: 5090
 interconnect: [single-card, pcie]
 status: verified
-updated: 2026-12-28
-tags: [hardware-profile, nvidia, gpu, 5090, blackwell, sm_120, nvdec, nvenc, vllm, mxfp4]
+updated: 2027-01-02
+tags: [hardware-profile, nvidia, gpu, 5090, blackwell, sm_120, nvdec, nvenc, vllm, mxfp4, gptq]
 sources:
   - cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md
   - cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md
@@ -17,6 +17,7 @@ sources:
   - cases/2026-12-08-rtx5090-av-pipeline-ablation.md
   - cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md
   - cases/2026-12-28-rtx5090-moe-audio-vllm-quant-and-spec-ablation.md
+  - cases/2027-01-02-rtx5090-moe-audio-full2249-gptq-mxfp4-and-quarot-ablation.md
 ---
 
 # NVIDIA RTX 5090 硬件约束档案
@@ -39,8 +40,8 @@ sources:
 - **消费卡常见陷阱**：不是硬件不支持低精度，而是特定框架版本对 `sm_120` 存在 SM90 专属 kernel 报错、默认回退至低速累加路径，或在多阶段均衡管线中算子提速被其他硬件引擎（NVDEC/NVENC/CPU）掩盖。此外，纯 FP16 TensorRT 视觉 ViT（如 V-JEPA2）在全黑/过曝极端帧下会出现浅层残差溢出 `NaN`，需将首两块（Block 0/1）锁定 BF16 护栏。详见 [Blackwell 精度与 VLM 量化权衡](../inference/gpu-blackwell-precision-and-vlm-quant-tradeoffs.md) 与 [多模型 TRT 显存与图捕获](../inference/gpu-tensorrt-multi-model-vram-and-cuda-graph.md)。
 - **实测持续供电天花板（`575 W` TDP）与“虚高 SM 假填充”辨伪**：实机 `nvidia-smi` 功耗上限 `575.0 W`；8 卡多模型纯 FP16/BF16 TensorRT 满载管线（稳态 SM `91.5%`、峰值 `95.3%`）下，单卡稳态均功耗可达 **`543.1 W`（`94.5%` 供电上限）**，单机算力与供电空间基本触顶，继续提量应转向横向加机。另在 64 卡纯 BF16 离线视频管线实测中，消除静态 `batch=32` CNN 的 ~69% 重复填充算力（2k 单变量最慢节点 `-10.3%`；12k 叠加 `K=11`/聚批窗口的联合改动相对前轮）后，单卡稳态均功耗反降 **`-28.0 W`（`495.1 → 467.1 W`）**、SM 从 `95.17% → 93.52%`，而有效吞吐反增 **`+8.93%`**，提示高 SM/高功耗必须结合有用引擎与真实产速联合判读。
 - **`sm_120` vLLM 0.32（CUDA 13.0 + FlashInfer 0.7.6）4-bit MoE 与 Attention 后端兼容矩阵（实测确认）**：
-  - **推荐稳态路径**：`Marlin MXFP4 W4A8-FP8`（`VLLM_MARLIN_INPUT_DTYPE=fp8`, 须守 `use_fp32_reduce=True, use_atomic_add=False, block_size_m=64`）+ `fp8_per_channel` Linear + `FP8 E4M3 KV` + FlashInfer 默认 XQA Attention，单卡 30B-A3B Decode 实测达 **85–90% GDDR7 物理带宽**（1,792 GB/s 标称上限）。
-  - **已证伪 / 不可用路径**：真 `NVFP4 W4A4`（`CUTLASS` / `Humming`）因 group-16 scale 比 MXFP4 group-32 翻倍致权重反胖 `+0.85 GiB` 挤掉 `40k–60k` KV 并发，Decode 实测反慢 **`12%–18%`**（投机档 `F2 -17.3% / ST -18.1%`）；`B12X` 慢 **`24%–31%`**；`FLASHINFER_CUTLASS` Ninja 编译失败；在线 `nvfp4_per_token` 仅支持非消费级数据中心架构；`fp8_per_block` 触发 DeepGEMM CUDA error 719；`mxfp4` Linear 遇维度不可被 32 整除（如 `4304`）报错；关 `use_trtllm_attention` 暴跌 **`-60%`**，`FLASH_ATTN` 与 `use_inductor_graph_partition` 初始化报错。详见 [Blackwell 消费卡 vLLM MoE 量化与无损投机](../inference/gpu-blackwell-vllm-moe-quant-and-spec-decode.md)。
+  - **推荐稳态路径**：`Marlin MXFP4 W4A8-FP8`（`VLLM_MARLIN_INPUT_DTYPE=fp8`, 须守 `use_fp32_reduce=True, use_atomic_add=False, block_size_m=64`）+ `fp8_per_channel` Linear + `FP8 E4M3 KV` + FlashInfer 默认 XQA Attention，单卡 30B-A3B Decode 实测达 **85–90% GDDR7 物理带宽**（1,792 GB/s 标称上限）；若全量细粒度评测暴露 4-bit RTN 精度缺口，可直接通过零运行时开销离线 **Per-Expert Block-32 Cholesky GPTQ-v2 MXFP4**（搭配 `BF16 LMHead`）在不改 Marlin 内核、仅损 `-2.4%` 吞吐下追平原生 BF16，亦可通过在线/离线对称 `INT4-g32`（`uint4b8` + BF16 g32 尺度）走同款 `Marlin W4A8-FP8` 内核。
+  - **已证伪 / 不可用路径**：真 `NVFP4 W4A4`（`CUTLASS` / `Humming`）因 group-16 scale 比 MXFP4 group-32 翻倍致权重反胖 `+0.85 GiB` 挤掉 `40k–60k` KV 并发，Decode 实测反慢 **`12%–18%`**（投机档 `F2 -17.3% / ST -18.1%`）；解锁的 `B12X` 路径全线落后（`B12X MXFP4 W4A8-MX` 慢 `24%–34%`、`B12X NVFP4 W4A4` 慢 `~32%`、`B12X NVFP4 W4A8-MX` 慢 `~51%`），`Marlin NVFP4 W4A16` 亦慢 `~22%` 且精度均不优于 `Marlin MXFP4 W4A8-FP8`；`FLASHINFER_CUTLASS` Ninja 编译失败；在线 `nvfp4_per_token` 仅支持非消费级数据中心架构；`fp8_per_block` 触发 DeepGEMM CUDA error 719；`mxfp4` Linear 遇维度不可被 32 整除（如 `4304`）报错；关 `use_trtllm_attention` 暴跌 **`-60%`**，`FLASH_ATTN` 与 `use_inductor_graph_partition` 初始化报错；隔离 CUDA Overlay 容器下跑 BF16 `enforce_eager=True` 需显式设 `moe_backend=triton` 并注入 `LIBRARY_PATH` 防 FlashInfer `fused_moe_120` JIT 缺 `-lnvrtc`。详见 [Blackwell 消费卡 vLLM MoE 量化与无损投机](../inference/gpu-blackwell-vllm-moe-quant-and-spec-decode.md)。
 
 ## 2. 显存容量与多进程显存分配特征
 - **核心矛盾：GDDR7 带宽高，但单卡物理显存仅 32 GB（`nvidia-smi` 总量 `32,607 MiB`，扣除 CUDA 上下文后净可用约 `31.36 GiB`），极易先撞容量墙**。在严格生产红线（如 `≤ 29 GiB`）下，多进程共卡部署需预留缓冲以防瞬时碎片 OOM。
@@ -80,7 +81,7 @@ sources:
 
 ## 6. 关联实证案例与技术页
 - 常驻语音实验及 Host 环境见 [启动检查和批次稳定性](../inference/resident-decoding-and-batch-stability.md) 与 [受测 Intel x86_64 平台](cpu-x86-intel-f6m173.md)。
-- 正向多步消融案例：[RTX 5090 上 30B-A3B 多模态纯音频 MoE 推理全链路消融（4-bit 选型、融合与无损投机）](../../cases/2026-12-28-rtx5090-moe-audio-vllm-quant-and-spec-ablation.md) · [1,000–3,000 卡 DataLake 控制面、限流、背压与防掉零治理复盘](../../cases/2026-12-23-datalake-3000gpu-ray-controlplane-and-backpressure.md) · [8×8 RTX 5090 全非 4K 离线视频质检重编码与 2B VLM 零损消融复盘](../../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md) · [8×RTX 5090 视频转码与多模态向量化管线多步消融复盘](../../cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md) · [8×RTX 5090 六模型纯 FP16/BF16 TRT 视觉质检管线三轮复盘](../../cases/2026-12-08-rtx5090-multi-model-video-qc-trt-pipeline.md) · [多模态扩散推理的并行、显存、通信与流式解码多步复盘](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)
+- 正向多步消融案例：[RTX 5090 30B-A3B 纯音频 MoE 全量 2,249 条 GPTQ-v2 MXFP4 与 QuaRot/B12X 消融复盘](../../cases/2027-01-02-rtx5090-moe-audio-full2249-gptq-mxfp4-and-quarot-ablation.md) · [RTX 5090 上 30B-A3B 多模态纯音频 MoE 推理全链路消融（4-bit 选型、融合与无损投机）](../../cases/2026-12-28-rtx5090-moe-audio-vllm-quant-and-spec-ablation.md) · [1,000–3,000 卡 DataLake 控制面、限流、背压与防掉零治理复盘](../../cases/2026-12-23-datalake-3000gpu-ray-controlplane-and-backpressure.md) · [8×8 RTX 5090 全非 4K 离线视频质检重编码与 2B VLM 零损消融复盘](../../cases/2026-12-22-rtx5090-preprod-video-pipeline-lossless-ablation.md) · [8×RTX 5090 视频转码与多模态向量化管线多步消融复盘](../../cases/2026-12-08-rtx5090-video-vlm-pipeline-ablation.md) · [8×RTX 5090 六模型纯 FP16/BF16 TRT 视觉质检管线三轮复盘](../../cases/2026-12-08-rtx5090-multi-model-video-qc-trt-pipeline.md) · [多模态扩散推理的并行、显存、通信与流式解码多步复盘](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)
 - 无收益与选型边界案例：[均衡管线 VLM 量化无收益复盘](../../cases/2026-12-08-rtx5090-vlm-quant-balanced-pipeline-no-gain.md) · [H.264/H.265 软硬编与 x264 Preset/CRF 帕累托消融复盘](../../cases/2026-12-08-rtx5090-video-codec-h264-h265-soft-vs-nvenc-ablation.md)
 - 关联技术页：[Blackwell 消费卡 vLLM MoE 量化与零训练双路 N-gram 无损投机](../inference/gpu-blackwell-vllm-moe-quant-and-spec-decode.md) · [Blackwell 精度与 VLM 量化权衡](../inference/gpu-blackwell-precision-and-vlm-quant-tradeoffs.md) · [多模型 TRT 显存与选择性 CUDA Graph](../inference/gpu-tensorrt-multi-model-vram-and-cuda-graph.md) · [扩散 packed 通信与分片输出](../inference/diffusion-packed-communication-and-sharded-output.md) · [扩散容量与测量](../inference/diffusion-capacity-and-measurement.md) · [混合视频解码与非阻塞 NVENC DMA](../data-pipeline/video-decode-nvdec-hybrid-and-nonref-skip.md) · [视频重编码格式与 x264 帕累托选型](../data-pipeline/video-encode-codec-and-x264-pareto.md) · [Ray Data 调度与背压治理](../data-pipeline/ray-data-scheduling-and-backpressure.md) · [千卡级 DataLake 控制面与防掉零架构](../data-pipeline/distributed-datalake-controlplane-and-io-governance.md)
 - 检索命令：`python scripts/query_kb.py --chip 5090` / `python scripts/query_kb.py --chip 5090 --outcome no-gain`

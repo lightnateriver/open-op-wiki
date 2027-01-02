@@ -26,6 +26,7 @@ sources:
   - cases/2026-12-30-ascend910c-moe-training-mfu.md
   - cases/2026-12-30-ascend950-moe-training-mfu.md
   - cases/2027-01-02-ascend-910b3-482b-moe-dit-full-stack-opt.md
+  - cases/2027-01-02-rtx5090-moe-audio-full2249-gptq-mxfp4-and-quarot-ablation.md
 ---
 
 # Host CPU、内存、NUMA 与操作系统瓶颈排查决策树
@@ -59,6 +60,7 @@ sources:
 | **高并发 `FULL_DECODE_ONLY` CUDA Graph 推理服务无报错却稳定掉速 `2%–4%`，或 8 卡纯 DP 启动/冷启抖动** | 检查环境是否误继承训练侧 `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`，并核对 8 卡是否共享同一 Triton/Inductor/FlashInfer JIT 缓存目录与 CPU 核集 | **`expandable_segments:True` 与静态 KV + CUDA Graph 固定内存池冲突（`memory-cap`） / 多卡共享 JIT 缓存文件锁争抢（`os-sched`）** | 静态 KV + `FULL_DECODE_ONLY` CUDA Graph 推理必须显式 **`unset`** `expandable_segments`（5090 vLLM 实测开启反慢同卡 `-2.35%` / 8 卡长稳 `-4.09%`）；8 卡纯 DP 按卡划零重叠物理核 + 独立本地 NVMe JIT 缓存。见 [Blackwell 消费卡 vLLM MoE 量化与无损投机](../wiki/inference/gpu-blackwell-vllm-moe-quant-and-spec-decode.md) 与 [Intel x86_64 264-vCPU 档案](../wiki/hardware/cpu-x86-intel-f6m173.md) |
 | **昇腾 NPU（910C / 950 DT）多卡训练开启异步预取、提前回搬或拉长同步间隔后，步时暴涨且最差卡 `alloc_retries` 飙升** | 并列采集最差卡分配重试次数、设备已分配峰值、Host 锁页池与传输/回搬时序，与同形状按需回搬基线对照 | **提前回搬/过长同步间隔拉长设备缓存驻留生命周期，挤压反向工作区触发高频分配重试（`memory-cap`）** | 退回同形状按需回搬并收短同步间隔，及时释放大中间张量并逐层回收梯度直至全卡 `retries=0`（实测 910C 四路残差提前回搬 5 步 17 次重试、步时 `71.6→90.9 s`；950DT 原生四路残差第 2 步 128 次重试 MFU 仅 `10.43%`、融合与逐层回收后归零；同步间隔拉长至 4 层亦使重试 `0→3`、MFU `46.22%→42.62%`）。见 [910C 训练长窗复验](../cases/2026-12-30-ascend910c-moe-training-mfu.md) 与 [950 DT 训练回放](../cases/2026-12-30-ascend950-moe-training-mfu.md) |
 | **8 卡鲲鹏宿主机加载 400B+ 模型做在线量化耗时 `300+ s`，或 64 GiB 910B3 流式常驻混排首步/中途步突发 `+10–25 s` 尖刺** | 检查是否 8 rank 加载后乱序回读 `mmap` Safetensors 权重分片；核对 `max_memory_reserved` 是否超过 `53.5 GiB`（触及 `NPUCachingAllocator` 整理区）及多租户宿主 CPU 波动 | **8 进程乱序 `mmap` 读盘引发宿主 Page Cache/IO 抖动（`io-bound`） / 64 GiB 910B3 高 `reserved` 触发分配器整理或共享宿主机 CPU 突刺（`memory-cap` / `os-sched`）** | 将在线量化移入加载循环内**锁步逐分片流式完成**并立即释放原 BF16 权重（实测 `342 s → < 5 s`, `-98.5%+`）；64 GiB 910B3 按序列留足 `HBM_RESERVE`（115K `14 GiB` / 135K `16 GiB`，锁定 `reserved <= 52–53 GiB`）+ `QUEUE_LAG=1`；共享宿主机评测并列报稳态步中位数与冷态端到端。见 [鲲鹏 920 档案](../wiki/hardware/cpu-arm64-kunpeng.md) 与 [8×910B3 482B MoE DiT 复盘](../cases/2027-01-02-ascend-910b3-482b-moe-dit-full-stack-opt.md) |
+| **容器内 vLLM `AsyncLLM` 离线校准/Hook 写 `.pt` 后下游报 `PytorchStreamReader: failed finding central directory`，或 CUDA Overlay 容器 `enforce_eager=True` 报 `-lnvrtc` 链接失败** | 查引擎日志是否出现 `force killing sub process Worker_TP0`（停机 5 s 宽限超时强杀），及 JIT 环境变量是否仅设 `LD_LIBRARY_PATH` 漏设 `LIBRARY_PATH` | **vLLM 停机 5 s `SIGKILL` 截断 `atexit` 大文件写出 / 隔离 Overlay 容器缺系统 `/usr/lib` 链接路径致 FlashInfer JIT 找不到 `libnvrtc`（`os-sched` / `io-bound`）** | 校准/Hook 达配额或遇哨兵文件后须在 **`engine.shutdown()` 之前**按层 `tmp + os.replace` 原子落盘（禁用 `atexit` 写大文件）；Overlay 容器跑原生 BF16 `enforce_eager=True` 同步设 `LIBRARY_PATH` 包含 CUDA runtime `lib/` 并指定 `moe_backend=triton`。见 [全量 2,249 条 GPTQ-v2 复盘](../cases/2027-01-02-rtx5090-moe-audio-full2249-gptq-mxfp4-and-quarot-ablation.md) |
 
 ## 2. 二分排查步骤
 
