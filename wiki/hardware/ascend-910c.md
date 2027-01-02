@@ -6,7 +6,7 @@ accelerator: npu
 chip: 910c
 interconnect: [single-card, hccs, roce]
 status: verified
-updated: 2026-12-30
+updated: 2027-01-02
 tags: [hardware-profile, ascend, npu, 910c, atlas-a3, training, mfu]
 sources:
   - cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-hybrid-opt.md
@@ -31,6 +31,7 @@ sources:
 
 ## 2. 显存容量与带宽特征
 - 更高显存容量与带宽会改变 Prefill/Decode 瓶颈拐点和最大并发批大小；从 910B 迁移过来的 `max_num_seqs`、`max_num_batched_tokens` 与 KV 预留比例必须重测，不可沿用旧值。
+- **异构 MaaS 长上下文分流边界（`seed`）**：在单 Die `64 GiB` HBM 容量约束下，混合异构 MaaS 生产集群常采用按输入长度阈值（典型 **`200K` tokens**）前置分流——`< 200K` 主力流量由 Ascend 910C 池承接以兼顾高并发与性价比，`>= 200K` 超长上下文溢出路由至大显存 GPU 池以隔离 KV 容量墙与超长 Prefill 队头阻塞（详见 [异构 MaaS 集群按输入长度阈值分流](../inference/heterogeneous-maas-length-tiered-routing.md)）。
 
 ## 3. 互联拓扑与多卡扩展墙
 - 关注机内 HCCS 与超节点/跨机互联拓扑差异（先跑 `npu-smi info -t topo` 确认）；对于 MoE 模型的 EP / TP 组合与通信计算重叠（All2All / AllReduce overlap），需单独实测拐点。
@@ -64,6 +65,6 @@ sources:
 ## 6. 关联实证案例与技术页
 - 35B-A3B 混合 GDN/MoE 实证案例：[Round 1–4](../../cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-hybrid-opt.md) · [Round 5](../../cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-r5-hybrid-opt.md) · [Round 6](../../cases/2026-12-11-35b-a3b-moe-gdn-ascend-910c-r6-hybrid-opt.md) · [三线融合生产服务与双机复核](../../cases/2026-12-16-35b-a3b-moe-gdn-three-track-production-serving.md)
 - Ascend 通用/GEMM 与训练实证案例：[8×Ascend 910C 视频扩散 MoE 训练整步 MFU、长窗复验与精度边界](../../cases/2026-12-30-ascend910c-moe-training-mfu.md)（附 [910C 计时摘要](../../raw/2026-12-30-system-ascend910c-mfu.md)） · [Ascend 三平台 W8A8 GEMM 边界](../../cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md) · [Ascend 性能测量与工具边界反例](../../cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md)
-- 关联技术与运维页：[Ascend 1P1D 解码全图捕获、MTP 与 HCCS 调优](../inference/npu-ascend-vllm-pd-decode-graph-and-hccs.md) · [Ascend 三平台 W8A8 GEMM 布局与分派](../inference/npu-ascend-w8a8-gemm-layout-and-dispatch.md) · [Ascend 融合算子数值合同与生命周期](../inference/npu-ascend-operator-numerics-and-async-contracts.md) · [Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md) · [昇腾官方生态与 Agent 工具链导览](../system/npu-ascend-official-ecosystem-and-agent-tooling.md) · [vLLM Recipes 跨硬件校准](../inference/vllm-recipes-api-and-cross-hardware-verification.md) · [Atlas A3 HDK 25.5.1 升级与 CANN 9.3.0 对齐 Runbook](../../playbooks/ascend-a3-hdk-upgrade.md)
+- 关联技术与运维页：[异构 MaaS 集群按输入长度阈值分流](../inference/heterogeneous-maas-length-tiered-routing.md) · [Ascend 1P1D 解码全图捕获、MTP 与 HCCS 调优](../inference/npu-ascend-vllm-pd-decode-graph-and-hccs.md) · [Ascend 三平台 W8A8 GEMM 布局与分派](../inference/npu-ascend-w8a8-gemm-layout-and-dispatch.md) · [Ascend 融合算子数值合同与生命周期](../inference/npu-ascend-operator-numerics-and-async-contracts.md) · [Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md) · [昇腾官方生态与 Agent 工具链导览](../system/npu-ascend-official-ecosystem-and-agent-tooling.md) · [vLLM Recipes 跨硬件校准](../inference/vllm-recipes-api-and-cross-hardware-verification.md) · [Atlas A3 HDK 25.5.1 升级与 CANN 9.3.0 对齐 Runbook](../../playbooks/ascend-a3-hdk-upgrade.md)
 - 精确筛选命令：`python scripts/query_kb.py --chip 910c`
 - 查无收益反例：`python scripts/query_kb.py --chip 910c --outcome no-gain`

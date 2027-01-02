@@ -36,7 +36,7 @@
 ## L1 系统与架构级（粗粒度：链路拆分、并行拓扑、数据布局）
 
 ### 推理优化（Inference · L1）
-- _（待沉淀：PD 分离、TP/PP/EP 并行策略与多硬件通信墙、前缀缓存架构等）_
+- [异构 MaaS 集群按输入长度阈值分流（NPU/GPU 协同隔离超长尾请求）](wiki/inference/heterogeneous-maas-length-tiered-routing.md) — `seed` · `chip: 910c, 950, h100` · NPU + GPU 混合 MaaS 集群按典型 `200K` token 阈值前置分流（`< 200K` Ascend 910C 主力池 vs `>= 200K` 大显存 GPU 溢出池），隔离 KV 显存容量墙与超长 Prefill 队头阻塞，涵盖 910C/950/GPU 适配矩阵、跨阈值 Prefix Cache 失效反例与会话粘性/滞回双阈值缓解。
 
 ### 数据管线优化（Data Pipeline · L1）
 - [千卡级 DataLake 分布式管线控制面、对象存储限流与防掉零架构治理](wiki/data-pipeline/distributed-datalake-controlplane-and-io-governance.md) — `verified`（单变量/Profiler 子项实证；联合架构见 L4） · `chip: 5090, x86, intel-f6m173` · 百节点级 `1-Ray-Actor-per-Node + local-mp` 解耦（195 节点负载消 GCS 风暴 `3.29×`、加固热态 `+31.6%`）、`FrozenSourceQueue` + 16B UUID（Head RAM `-7.2×` / 排序 `6.7×` / 1M 冻结 `11.59×`，`208.6→18.0 s`）、`stratified_lpt(16×drain)` + 多桶编织、跨进程分桶对象存储 AIMD + 仅字节压力 `.drain.lock` + 独立下载死线、四级背压 + 进度感知 Watchdog、增量+L3 Bloom（`19.65×`）+单遍 `remaining()`（`1.358 s` 消 `20–25 min` 掉零）+ `self_fragments` 证明，及按 `source_id` 去重崩溃隔离（含 6 项回滚/故障与“表观 GPU% vs 同卷有效产速”边界）。
