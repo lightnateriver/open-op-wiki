@@ -7,7 +7,7 @@ chip: any
 interconnect: any
 bottleneck: [compute, memory-bw, launch-bound, comm, memory-cap, cpu-bound, numa-remote, os-sched]
 status: seed
-updated: 2026-12-28
+updated: 2027-01-02
 tags: [playbook, triage, inference, llm-serving, ascend, npu]
 sources:
   - cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md
@@ -31,6 +31,7 @@ sources:
   - cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md
   - cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md
   - cases/2026-12-28-rtx5090-moe-audio-vllm-quant-and-spec-ablation.md
+  - cases/2027-01-02-ascend-910b3-482b-moe-dit-full-stack-opt.md
 ---
 
 # 推理延迟与吞吐排查决策树
@@ -70,6 +71,7 @@ sources:
 | **1P1D 首字很快，后续却停顿或增大草稿数反慢** | 同步测 P 首 token、D 首块、首步 qlen=1 和稳态图、逐位置接受率 | 首字直出提前交付，KV 拉取或首步分段图仍在后续路径，末位草稿可能很少命中 | 核对副本 TP 选择，分开请求桶与 token 桶。固定代理比较 TTFT、TPOT 和 E2E，见 [910B1 图文 1P1D](../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md) |
 | **950DT 升级新镜像（如 `nightly-main-a5`）或在 `containerd` 节点部署报 `bridge` 缺失 / `507033` / `BLHNC ValueError` / Decode `EZ1009`，或潮汐洪峰下 `ipourma0` 超时引发单节点请求黑洞** | 核查 ① `nerdctl` 是否漏 `--net=host` 或设备透传；② `VLLM_KV_CACHE_LAYOUT` 是否仍为已废弃 `BLHNC`；③ `ACLGraph` 捕图是否卡在 `aclnnGenericBlockSparseAttention`；④ 路由 `least_tokens` 是否把 `0` 在途的失联节点当成最空节点 | **`containerd` 无 CNI 桥/设备未透传**、**新镜像 KV 布局变更与 CANN/算子 OpDef 版本失配（Eager 正常但 Decode 捕图崩）**、或 **断链节点缺退避掩码形成黑洞** | **L1/L2**：`nerdctl` 必加 `--net=host` + 全量 `/dev/ub*` 透传，公网大镜像 3 次断点重试拉通后推内网仓复用；新镜像迁 `LBNHC`/`LBHNC` 并先跑单卡 Decode `ACLGraph` 冒烟（`EZ1009` 则退回稳态基线镜像）；路由层强制对 `least_tokens` 叠加热链路退避掩码。见 [Ascend 950 档案](../wiki/hardware/ascend-950.md) 与 [2026-12-26 950DT 实证](../cases/2026-12-26-ascend-950dt-910c-ccv21-rust-autotidal-and-anti-blackhole.md) |
 | **RTX 5090（32 GiB）上 vLLM 0.32 跑 MoE 切真 `NVFP4 W4A4` 反慢 `12%–18%`、做静态 FP8 KV Scale 校准精度大崩，或开自适应投机 / `PassConfig` 融合掉分** | 核查 32 GiB 权重膨胀挤掉的 KV tokens、`v_amax` 浅层分布、投机长度 `K` 与 Marlin 归约开关 | **带宽受限 Decode 下 NVFP4 group-16 权重胖 `+0.85 GiB` 挤掉 KV 并发 / 小样本静态 KV Scale 截断离群 Value（`11/14 FAIL`） / 高并发 `K>=3` 算力反超 / `adaptive_verification` 与 `PassConfig` 精度隐患** | **L2/L3**：守 `Marlin MXFP4 W4A8-FP8`（`fp32_reduce=True, bm=64`）+ 默认无截断 `scale=1.0` `FP8 E4M3 KV (bs=64)` + `FULL_DECODE_ONLY` + `unset expandable_segments`；结构化输出用零训练双路 N-gram 固定 `K=2`（`+34%–43%`, `T=0` 无损）+ 单遍 Triton `SiLU+FP8`。见 [Blackwell 消费卡 vLLM MoE 量化与无损投机](../wiki/inference/gpu-blackwell-vllm-moe-quant-and-spec-decode.md) 与 [5090 30B-A3B 音频 MoE 消融](../cases/2026-12-28-rtx5090-moe-audio-vllm-quant-and-spec-ablation.md) |
+| **8×Ascend 910B3 跑超大 MoE DiT（482B）：单开 MoE W8A8 稳态不提速、单次冷启开 `FRACTAL_NZ` 首步慢 `+25.6 s`、窄特征 `F=2048` 融合核反慢 `+21.7%`、多参考序列 MoE 分块暴增 `+25%` 发射，或 `VAE8` 聚合耗时 `8.46 s`** | 核查 ① BF16 Attention 是否仍是主导墙；② 是否在单次冷启对 304 线性层开了 `FRACTAL_NZ`；③ 自定义 `clipped_swiglu_quant` 是否用于窄 `F=2048`；④ 固定 `32K` 分块是否产生极小碎尾块（如 `135,039 = 4×32,768 + 3,967`）；⑤ `VAE8` 是否误用 `all_gather_object` | **瓶颈未转移前 H2D 减半不兑现 / 304 线性层冷态 `tbe` JIT 编译税 / 窄 `F` 手写 TQue 调度负优化 / 固定分块尾部碎片发射 / CPU Pickle 序列化反拖累** | **L2/L3**：先用稠密 INT8-PV（`MIN_STEP=1` 防 Step 0 `-3.2/-5.0 dB` 掉精）解锁 Attention 再叠 W8A8 MoE；单次冷启关 NZ 走 ND；`clipped_swiglu_quant` 门控 `F >= 8192`；MoE 改自动均衡分块（`720→576` 次 GMM）；`VAE8` 改 HCCS `all_gather_into_tensor`（`8.46→2.16 s`）；高速自定义核必开 `QUEUE_LAG=1`。见 [8×910B3 482B MoE DiT 全栈复盘](../cases/2027-01-02-ascend-910b3-482b-moe-dit-full-stack-opt.md) 与 [W8A8 GEMM 边界](../wiki/inference/npu-ascend-w8a8-gemm-layout-and-dispatch.md) |
 
 ## 2. 二分排查步骤
 

@@ -6,7 +6,7 @@ accelerator: npu
 chip: 910b
 interconnect: [single-card, hccs, roce]
 status: verified
-updated: 2026-12-23
+updated: 2027-01-02
 tags: [hardware-profile, ascend, npu, 910b, 910b3, hccs, l0c, ub, fractal-nz, ascendc]
 sources:
   - cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md
@@ -19,6 +19,7 @@ sources:
   - cases/2026-12-11-ascend-910b1-1p1d-decode-baseline-ablation.md
   - cases/2026-12-16-35b-a3b-moe-gdn-three-track-production-serving.md
   - cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md
+  - cases/2027-01-02-ascend-910b3-482b-moe-dit-full-stack-opt.md
 ---
 
 # Ascend 910B 硬件约束档案
@@ -33,8 +34,9 @@ sources:
   - **910B1 混合 MoE/GDN 精度与类型回退边界**：Router 直出 FP32（消除 40 层 72 次隐式 BF16→FP32 回退，单轮 `-12.17 ms`）；严禁将残差 Norm 对 4 路 Hyper-Connections 共享单缩放因子直出 INT8（虽省 `-2.42 ms` 但全量 MME 暴跌 **`-150.4 pts`** 永久淘汰，详见 [三线融合生产案例](../../cases/2026-12-16-35b-a3b-moe-gdn-three-track-production-serving.md)）。
 - **片上缓存硬墙（PMU 实证，写 Ascend C 算子必读）**：
   - **128 KB `L0C` 2-bank Ping-Pong 墙**：在长序列量化 Attention 核内，Cube1（`Q×K`）依赖双 64 KB `L0C` bank 做 `unitFlagMode=3` ping-pong 流水。强行拆出 1 个 bank 给 Cube2（`P×V`）实现 Cube1/Cube2 交错调度，会破坏 ping-pong 并导致 `aic_fixpipe_time` 暴涨（`3.83 → 6.24 ms`），整体 Attention 反慢 **`+39.4%`**。因此 910B3 上长序列 Attention 必须接受顺序 Cube1+Cube2 调度架构下限。
-  - **192 KB `UB`（实测平台查询 `196,608 B`）容量硬墙、Bank 错位与 `PIPE_V` 竞态陷阱**：高吞吐 Vector 融合核中，以裸 `TBuf` 替换 `TQue` 并按 `mod-1024/2048` 错位排布双缓冲地址，可将 `ResourceConflict` 从 `22.9%` 压至 `0%`（Vector 利用率达 `92.5–94.2%`）；**硬坑**：① 切忌按其他架构 UB 容量放行缓冲——曾有 `230,656 B` 候选在实测 `196,608 B` 910B3 上直接越界，迁移须按真实设备身份重核；② Ascend C 核内 `copy_ubuf_to_ubuf` 后紧接同址 `vmuls` 等矢量计算若漏加 `pipe_barrier(PIPE_V)`，硬件**零报错、零 NaN 却静默输出错误数值（`maxDiff=65536`）**。
+  - **192 KB `UB`（实测平台查询 `196,608 B`）容量硬墙、两阶段缓冲策略与 `PIPE_V` 竞态陷阱**：新建通用矢量融合核默认走标准 `TQue` 防手工多事件死锁；仅当 PMU 明确暴露高 `ResourceConflict` 且冲极限吞吐时，再降级为裸 `TBuf` 按 `mod-1024/2048` 错位排布双缓冲地址，可将 `ResourceConflict` 从 `22.9%` 压至 `0%`（Vector 利用率达 `92.5–94.2%`）；**硬坑**：① 切忌按其他架构 UB 容量放行缓冲——曾有 `230,656 B` 候选在实测 `196,608 B` 910B3 上直接越界，迁移须按真实设备身份重核；② Ascend C 核内 `copy_ubuf_to_ubuf` 后紧接同址 `vmuls` 等矢量计算若漏加 `pipe_barrier(PIPE_V)`，硬件**零报错、零 NaN 却静默输出错误数值（`maxDiff=65536`）**。
   - **UB 尺度表容量上限（实测）**：block-128 量化 Attention 在 UB 分配 `4096 B` scale 缓冲时仅覆盖 `<=131,072` tokens，扩至 `8192 B` 可无痛支持至 **`262,144` tokens**；超过该上限须显式回退至安全路径。
+  - **`dav-2201` Ascend C 矢量指令与编译器硬坑（910B3 实测）**：① 硬件矢量重复计数 `repeatTimes` 为 `uint8_t`（上限 `255`），大特征宽度（如 `F=16,384` `reps=256`）直接传入会静默回绕为 `0` 致 `max_q_diff=91`，必须按 `<=128` 分段；② `Muls` 等矢量指令写往非 32B 对齐 UB 偏移会触发硬件异常 `507035 (vector core exception)`，且手工多事件 ping-pong 易死锁，除 PMU 证实高 `ResourceConflict` 的特调路径外应坚持 32B 对齐缓冲与标准 `TQue`；③ `__aicore__` 核内不支持 `static_cast<float>(uint32_t)`，整除倒数应由 Host 预计算 `float invCols` 传入。
 
 - **910B1 小矩阵反例（单卡图回放）**。T=4 时 TextGR 和 GDN 由 BF16 换到 W8A8，分别从 10.65、17.48 µs 升至 27.16、27.26 µs。T=1 输出头则从 BF16 ND 的 147.5 µs 降到 W8A8 的 90.9 µs。另有 TP4 专家中间维 128 在该 A8W4 路径未过对齐检查。按形状、投影和布局复测，见[消融与微基准](../../raw/2026-12-23-inference-910b1-wave710-evidence.md)。
 
@@ -43,7 +45,7 @@ sources:
 - **子型号证据边界（复用本卡 `chip: 910b`）**：910B1 与 910B3 按真实设备身份区分（业务环境标签不能代替硬件型号）；8×910B3（64 GiB）的三种 VAE 后端组件、VC+融合组合与全形状 40 用例压力矩阵、8×910B1（64 GiB）的共享 FP16 存储配对，以及两者各 32 个实际输入自定义 NZ GEMM 回放点与各 8 个完整模型格（均存在整网负例：910B1 含 `-0.49%`、910B3 含 `-1.98%`，不可由单投影全正外推整网全正，且额外合并权重约占 `5.39 GiB/逻辑设备`）均分别记录在对应 L4 案例中；外部工作簿的 910B2 标签缺完整运行指纹，**禁止混算 910B1 / 910B2 / 910B3 速度倍率**，未确认的 910B1/B2/B4 Host/拓扑/带宽数值留待实测。
 - **PyTorch 缓存池 vs CANN `NPUWorkspaceAllocator` 双池饥饿陷阱（910B3 实测）**：
   - `TASK_QUEUE_ENABLE=2` 异步发射队列会提前把大量临时张量压入 `PyTorch NPU CachingAllocator`（`max_memory_reserved` 快速贴近 64 GiB），**直接饿死底层 CANN 算子独立的 `NPUWorkspaceAllocator`** 并引发 OOM + `SIGABRT`。
-  - 仅在复用预分配静态缓冲池的快路径允许取消逐块同步（`lag=0`）；动态分配回退路径必须保留 `lag >= 1` 队列限流，且多形状通信缓冲池必须设 LRU 上限（实测 `max=2` 锁在 `0.23–1.05 GiB`）。
+  - 仅在复用预分配静态缓冲池的快路径允许取消逐块同步（`lag=0`）；动态分配回退路径**或叠加高速自定义 Ascend C 融合核缩短 Host 下发周期后**，必须保留 `lag >= 1` 逐层事件限流（`0 ms` 开销），且在 64 GiB 910B3 流式常驻混排下将 `max_memory_reserved` 压在 `<= 52–53 GiB` 以避开 `53.7–58.2 GiB` 区间触发的 `NPUCachingAllocator` 整理尖刺（`+10–25 s`）；多形状通信缓冲池必须设 LRU 上限（实测 `max=2` 锁在 `0.23–1.05 GiB`）。
   - 请求尾若 `memory_reserved < 54 GiB`，调用 `gc.collect() + empty_cache()` 实测释放 `0 B` 却耗时 `1.20–2.18 s`（解除 ~10 GiB 映射），应按水位门控跳过。
 - Decode 阶段同样受 HBM 带宽约束，同时需关注算子下发与小 kernel 碎片开销。
 
@@ -80,7 +82,7 @@ sources:
 - **910B1 四卡归约等待**。若同一步只有首个归约显著偏长，对齐各 rank 到达时刻，并核对[鲲鹏宿主线程亲和性](cpu-arm64-kunpeng.md)。见[多模态 1P1D 实测](../../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md)。
 
 ## 6. 关联实证案例与技术页
-- 多步消融实证：[多模态扩散推理的并行、显存、通信与流式解码多步复盘](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md) · [8×Ascend 910B3 多模态音视频扩散推理全链路消融与全形状泛化复盘](../../cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md) · [8×Ascend 910B3 长序列稠密扩散屋顶线与无收益/回滚尝试复盘](../../cases/2026-12-09-ascend-910b3-dit-roofline-and-no-gain-attempts.md) · [8×Ascend 910B1 1P1D 分离解码基线多步消融复盘](../../cases/2026-12-11-ascend-910b1-1p1d-decode-baseline-ablation.md) · [35B-A3B 混合 GDN/MoE 三线融合生产服务复盘](../../cases/2026-12-16-35b-a3b-moe-gdn-three-track-production-serving.md)
+- 多步消融实证：[多模态扩散推理的并行、显存、通信与流式解码多步复盘](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md) · [8×Ascend 910B3 多模态音视频扩散推理全链路消融与全形状泛化复盘](../../cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md) · [8×Ascend 910B3 长序列稠密扩散屋顶线与无收益/回滚尝试复盘](../../cases/2026-12-09-ascend-910b3-dit-roofline-and-no-gain-attempts.md) · [8×Ascend 910B3 482B MoE DiT 全栈优化、融合 Sink 与 5 个 Ascend C 算子复盘](../../cases/2027-01-02-ascend-910b3-482b-moe-dit-full-stack-opt.md) · [8×Ascend 910B1 1P1D 分离解码基线多步消融复盘](../../cases/2026-12-11-ascend-910b1-1p1d-decode-baseline-ablation.md) · [35B-A3B 混合 GDN/MoE 三线融合生产服务复盘](../../cases/2026-12-16-35b-a3b-moe-gdn-three-track-production-serving.md)
 - 算子/GEMM/测量案例：[Ascend 三平台 W8A8 GEMM 边界](../../cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md) · [Ascend 融合算子数值合同与消费者消融](../../cases/2026-12-11-ascend-operator-fusion-numerics-and-consumer-ablation.md) · [Ascend 图捕获与异步生命周期验收](../../cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md) · [Ascend 性能测量与工具边界反例](../../cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md)
 - 关联技术页：[Ascend 910B 稠密 INT8-PV Attention、全形状泛化与 Ascend C 算子开发](../inference/npu-ascend-910b-int8-pv-attention-and-kernel-fusion.md) · [Ascend NPU SP 量化 All-to-All 流水、异步队列限流与显存治理](../inference/npu-ascend-sp-quanta2a-comm-overlap-and-memory.md) · [Ascend 910B vLLM-Ascend 1P1D 解码全图捕获、MTP 档位与 HCCS 调优](../inference/npu-ascend-vllm-pd-decode-graph-and-hccs.md) · [Ascend 三平台 W8A8 GEMM 布局与分派](../inference/npu-ascend-w8a8-gemm-layout-and-dispatch.md) · [Ascend 融合算子数值合同与生命周期](../inference/npu-ascend-operator-numerics-and-async-contracts.md) · [Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md) · [扩散容量与测量](../inference/diffusion-capacity-and-measurement.md) · [扩散 packed 通信与分片输出](../inference/diffusion-packed-communication-and-sharded-output.md)（910B 迁移为 `hypothesis`） · [视频重编码编码器与 x264 档位选择](../data-pipeline/video-encode-codec-and-x264-pareto.md)
 - 精确筛选命令：`python scripts/query_kb.py --chip 910b`

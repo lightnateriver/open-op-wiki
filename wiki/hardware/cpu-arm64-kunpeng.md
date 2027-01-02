@@ -6,11 +6,12 @@ accelerator: cpu
 chip: [arm64, kunpeng]
 interconnect: numa
 status: seed
-updated: 2026-12-23
-tags: [hardware-profile, kunpeng, numa, cpu-affinity, sidecar]
+updated: 2027-01-02
+tags: [hardware-profile, kunpeng, numa, cpu-affinity, sidecar, mmap]
 sources:
   - cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md
   - raw/2026-12-23-inference-910b1-wave710-evidence.md
+  - cases/2027-01-02-ascend-910b3-482b-moe-dit-full-stack-opt.md
 ---
 
 # 鲲鹏 920 多 NUMA 宿主机约束档案
@@ -23,7 +24,7 @@ sources:
 
 ## 2. 显存 / 内存容量与带宽特征
 
-宿主内存 1.5 TiB，配套 8 张 64 GiB 910B1。共享内存、锁页缓冲与设备显存分别记账。主机本地和跨节点带宽、页大小与容器配额待测。
+宿主内存 1.5 TiB，配套 8 张 64 GiB 910B1 / 910B3。共享内存、锁页缓冲与设备显存分别记账。主机本地和跨节点带宽、页大小与容器配额待测。实测 8 进程在加载后乱序回读 41 个大型 `mmap` 权重分片做在线量化会引发严重宿主 Page Cache / IO 抖动（耗时暴涨至 **`342 s`**），改为加载循环内锁步逐分片流式量化并即时释放原权重后降至 **`< 5 s`**（`-98.5%+`）；对流式常驻混合推理中首次触达主机权重页的冷缺页停顿，可按阈值（如 `prefault_small_mb=64`）做主机页预触达平滑。
 
 ## 3. 互联拓扑与多卡扩展墙
 
@@ -31,7 +32,7 @@ sources:
 
 ## 4. 执行模型、图捕获与 Host 耦合特征
 
-图像解码进程、推理 Worker 与 EngineCore 共用宿主资源。记录运行时完成绑核后的实际 CPU 集合，保留协调线程的独立预算。原部署发现图像进程与解码 Worker 有交集，未单独测得隔离核集合的净收益。
+图像解码进程、推理 Worker 与 EngineCore 共用宿主资源。记录运行时完成绑核后的实际 CPU 集合，保留协调线程的独立预算。原部署发现图像进程与解码 Worker 有交集，未单独测得隔离核集合的净收益。在多租户共享鲲鹏宿主机上，即便已完成 8-NUMA 绑核，单次冷启推理仍可能在个别步骤遭遇宿主 CPU 突刺抖动（实测单步额外 `+10–25 s`），评测须并列记录**稳态步中位数**与冷态端到端耗时，避免误将宿主机噪声归因为算子回退。
 
 ## 5. Profiling 工具链与核心指标
 
@@ -39,4 +40,4 @@ sources:
 
 ## 6. 关联实证案例
 
-[910B1 多模态 1P1D](../../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md) · [ARM64 绑核](../system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) · [Host 排查](../../playbooks/host-os-triage.md)
+[910B1 多模态 1P1D](../../cases/2026-12-23-ascend-910b1-1p1d-multimodal-wave710.md) · [8×910B3 482B MoE DiT 全栈优化](../../cases/2027-01-02-ascend-910b3-482b-moe-dit-full-stack-opt.md) · [ARM64 绑核](../system/cpu-arm64-cgroup-numa-pinning-and-shm-cache.md) · [Host 排查](../../playbooks/host-os-triage.md)

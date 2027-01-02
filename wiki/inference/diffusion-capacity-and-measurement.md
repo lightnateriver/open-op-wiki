@@ -6,12 +6,12 @@ accelerator: [gpu, npu]
 chip: [5090, 910b, 910c, 950]
 interconnect: [pcie, hccs]
 bottleneck: [compute, comm, memory-cap, launch-bound]
-model_arch: [diffusion, vlm, audio]
+model_arch: [diffusion, moe, vlm, audio]
 hardware: "4/8x RTX 5090；4/8x Ascend 910B/910C/950 DT，具体子型号见正文"
 stack: "CUDA侧 PyTorch 2.12.0+cu130 / Triton 3.7 / SageAttention 2.2；NPU侧 torch-npu 2.10–2.13 / CANN 9.1–9.3.0.P253"
 os_env: "Linux；内核、容器与Host型号不作跨环境推断"
 status: verified
-updated: 2026-12-28
+updated: 2027-01-02
 sources:
   - cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md
   - raw/2026-12-08-diffusion-evidence-register.json
@@ -22,6 +22,7 @@ sources:
   - cases/2026-12-11-ascend-measurement-profiling-and-no-gain.md
   - cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md
   - cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md
+  - cases/2027-01-02-ascend-910b3-482b-moe-dit-full-stack-opt.md
 ---
 
 # 扩散链路的容量边界、条件缓存与测量归因
@@ -41,7 +42,7 @@ sources:
 | 芯片 | 已有证据 | 适用范围与No-Gain边界 |
 |---|---|---|
 | `5090` | 32GB容量下视觉SP前OOM现场；组件并行数值/单步诊断；同精度GEMM逐层检查 | 单图/五图与9张极端纵图不是同容量；局部打包/选型快而整步不足1%；重叠需额外峰值预算 |
-| `910b` | 910B1共享FP16存储配对、910B3三VAE组件/VC组合与40组全形状压力矩阵实证 | B1/B2/B3标签必须独立；旧阶段清理下35项完成不认证新请求末清理策略；50步2K Veda单样本无稳定E2E收益、Spark同queue回退，详见下文；910B3下须区分`TASK_QUEUE_ENABLE=2`静态池`lag=0`与动态回退`lag>=1`防`NPUWorkspaceAllocator` OOM，常规负载（`<=146K`）全常驻而超长满载（`146K–234K`）卸载大文本编码器，超`262,144` tokens触发UB回退（详见[NPU SP队列与显存治理](npu-ascend-sp-quanta2a-comm-overlap-and-memory.md)）；CUDA算法结论不迁移 |
+| `910b` | 910B1共享FP16存储配对、910B3三VAE组件/VC组合、40组全形状压力矩阵 + **482B MoE DiT（115K T2VA & 135K 5 图 R2VA）流式常驻混排与双门禁实证** | B1/B2/B3标签必须独立；旧阶段清理下35项完成不认证新请求末清理策略；50步2K Veda单样本无稳定E2E收益、Spark同queue回退；910B3下须区分`TASK_QUEUE_ENABLE=2`静态池`lag=0`与动态回退/高速融合核`lag>=1`防`NPUWorkspaceAllocator` OOM，64 GiB 流式混排须按序列留足`HBM_RESERVE`（115K 留 `14 GiB` / 135K 留 `16 GiB`，压 `reserved<=52–53 GiB` 避 `NPUCachingAllocator` 整理停顿）；多参考图并行 FP32 VAE 编码后即时卸载至普通 CPU 内存（`4.62 s` 零常驻 HBM）；时间切片 `VAE8` 必用 HCCS `all_gather_into_tensor`（`2.16–2.52 s`）而非 `all_gather_object`（`8.46 s`）；扩散 Step 0 禁 INT8-PV（`-3.19/-4.99 dB`）；超`262,144` tokens触发UB回退（详见[NPU SP队列与显存治理](npu-ascend-sp-quanta2a-comm-overlap-and-memory.md)）；CUDA算法结论不迁移 |
 | `950` | 8×Ascend 950 DT（96 GiB，CANN `9.3.0.P253`）SP=8 随机权重 17 组 + **真实权重 24 格 × 8 路线（192 次）+ 120 组量化色彩审计** | **测量与实权分界**：① 随机权重下 Tiles VAE 跳过 NZ 提速 `10.34×`，但内置 H.264 `CRF=10` 压缩随机噪声致 RGB-PSNR 虚跌 `28.14 dB`（编码前 Latent 一致 `78.89 dB`）；② **实权证伪 4-bit 扩散**：随机权重 `MXFP4 UOS` `57.92 dB` 看似可行，实权泛化中全层及中段 40 层 FFN W4A4 均因偏糊/通过率不足退回纯 8-bit；③ **96 GiB 服务常驻**：关闭 DLO + 惰性将 `~26 GiB` 宽 `adaln_proj` 移至普通 CPU 内存规避宿主机锁页 OOM（`EL0004`），并将 AdaLN 缓存由 `256 MiB → 2 GiB` 消除多时间步 LRU 抖动（E2E `-33% ~ -34%`）；④ **色彩修复与跨框架 SSIM 边界**：非 BF16 须配末层 AdaLN W8A8 恢复对比度/饱和度；跨框架纯 BF16 1,000 层扩散 SSIM 下界约 `0.75`（原生 Omni vs 独立），不可误判为插件掉精 |
 
 ## 单变量与Profiler证据
@@ -86,6 +87,8 @@ CPU master、锁页副本是Host预算；H2D变快不保证进程PSS同步降低
 - 固定参考时间不意味着主DiT参考hidden恒定：实测50层attention/FFN gate皆非零。固定条件缓存和主DiT K/V缓存是条件A与B，不可互换。
 - **Video VAE 解码强降 BF16 & 950 DT BF16 DLO 关闭 allgather**：在 950 DT 实权下将 Video VAE 降至 BF16 仅省 `-0.08 s` 却令 `vLat` 暴跌 `-1.24 dB`（已回滚）；在 8 卡 950 DT 50 层 BF16 常驻服务中叠加 `--enable-distributed-layerwise-offload --dlo-no-use-allgather` 会因 8 rank 各自锁页完整权重（`8 × ~38.5 GiB`）触发宿主机锁页池 OOM（`aclrtMallocHostWithCfg` `EL0004`），须改用关闭 DLO + 普通 CPU 内存惰性卸载宽 `adaln_proj`。
 - **真实权重多模态扩散盲用全层/中段 4-bit W4A4**：虽在随机权重下 Latent PSNR 达 `57.92 dB`，但在真实权重多场景泛化评审中，全层 4-bit 直接触发主观明显发糊，即便仅中段 40 层 FFN W4A4（`2.41×`）在 36 格跨场景人工复核中仍因画质通过率不达标而整线回滚至纯 8-bit。
+- **8 卡时间切片视频解码（`VAE8`）聚合路径与多参考并行编码卸载（910B3 482B MoE DiT 实测）**：① 250 帧 `540p` 视频并行解码后若用 `dist.all_gather_object` 经 CPU Pickle 聚合耗时 **`8.46 s`**，改为设备侧 HCCS `dist.all_gather_into_tensor` 后降至 **`2.16–2.52 s`**（降 `-70.2% ~ -74.5%`）；② 5 图参考 R2VA 中将静态参考图分散至多卡并行过 FP32 视频编码 VAE 后立即将权重卸载回普通 CPU 内存，编码仅 **`4.62 s`** 且零常驻 HBM（不挤占主 DiT 流式常驻预算）。
+- **扩散 Step 0 启用 INT8-PV 精度回退（910B3 482B MoE DiT 实测）**：虽单步略降 `-0.53 s/step`，但相对 Step 0 保持 BF16 FA（`MIN_STEP=1`）令 `vLat` 暴跌 `-3.19 dB`（`32.88→29.69 dB`）、`aLat` 暴跌 `-4.99 dB`（`44.27→39.28 dB`）、`SSIM` 跌 `-0.0645`，须硬锁 `MIN_STEP=1`。
 
 ## 关键配置与落地要点
 
@@ -106,6 +109,6 @@ CPU master、锁页副本是Host预算；H2D变快不保证进程PSS同步降低
 
 ## 来源与关联
 
-- [完整案例、四桶和数据来源](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)：S06/S12/S14/R21–R25/R35/R46；以及 910B3/910C/950 DT 实证 [8×910B3 全链路消融](../../cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md) · [Ascend 三平台 W8A8 GEMM 边界](../../cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md) · [Ascend 图捕获与异步生命周期验收](../../cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md) · [8×Ascend 950 DT 多模态扩散 SP=8 消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md) · [8×Ascend 950 DT 实权全栈优化与 192 组 Serving 复盘](../../cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md)。
+- [完整案例、四桶和数据来源](../../cases/2026-12-08-multimodal-diffusion-multihardware-ablation.md)：S06/S12/S14/R21–R25/R35/R46；以及 910B3/910C/950 DT 实证 [8×910B3 全链路消融](../../cases/2026-12-09-ascend-910b3-multimodal-dit-av-inference-ablation.md) · [8×910B3 482B MoE DiT 全栈优化复盘](../../cases/2027-01-02-ascend-910b3-482b-moe-dit-full-stack-opt.md) · [Ascend 三平台 W8A8 GEMM 边界](../../cases/2026-12-11-ascend-w8a8-gemm-three-platform-boundaries.md) · [Ascend 图捕获与异步生命周期验收](../../cases/2026-12-11-ascend-graph-layout-and-async-lifetime.md) · [8×Ascend 950 DT 多模态扩散 SP=8 消融复盘](../../cases/2026-12-23-ascend-950dt-multimodal-dit-sp8-ablation-and-mxfp8-attn.md) · [8×Ascend 950 DT 实权全栈优化与 192 组 Serving 复盘](../../cases/2026-12-28-ascend-950dt-realweight-dit-ascendc-attn-and-omni-serving.md)。
 - [通信和分片输出](diffusion-packed-communication-and-sharded-output.md)；[NPU SP 队列限流与显存治理](npu-ascend-sp-quanta2a-comm-overlap-and-memory.md)；[Ascend 性能测量与工具边界](../system/npu-performance-measurement-and-evidence.md)；[Blackwell精度权衡](gpu-blackwell-precision-and-vlm-quant-tradeoffs.md)；[常驻语音解码与低余量 OOM 退避](resident-decoding-and-batch-stability.md)。
 - [推理L0](../../playbooks/inference-triage.md)；[Host L0](../../playbooks/host-os-triage.md)；[5090硬件](../hardware/nvidia-5090.md)；[910B硬件](../hardware/ascend-910b.md)；[910C硬件](../hardware/ascend-910c.md)；[950硬件](../hardware/ascend-950.md)。
